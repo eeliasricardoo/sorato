@@ -3,12 +3,17 @@ import { backend } from './bridge';
 import { PAD_KEYS } from './theme';
 import { useSorato } from './useSorato';
 import { DigScreen } from './screens/DigScreen';
+import { ExportModal } from './components/ExportModal';
+import type { View } from './components/TopBar';
+import { LoopScreen } from './screens/LoopScreen';
 import { MainScreen } from './screens/MainScreen';
 import { StartScreen } from './screens/StartScreen';
 
 export default function App() {
-  const { state, meters, patchPad } = useSorato();
+  const { state, meters, patchPad, setSeq } = useSorato();
   const [selected, setSelected] = useState(0);
+  const [view, setView] = useState<View>('chop');
+  const [exporting, setExporting] = useState(false);
   const held = useRef(new Set<number>());
   const [dragging, setDragging] = useState(false);
   const [upload, setUpload] = useState<{ name: string; pct: number } | null>(null);
@@ -45,6 +50,20 @@ export default function App() {
       window.removeEventListener('dragleave', leave);
       window.removeEventListener('drop', drop);
     };
+  }, []);
+
+  // Undo and redo with the usual keys.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) backend.undo();
+      else if (k === 'y' || (k === 'z' && e.shiftKey)) backend.redo();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   // Computer keyboard plays the pads: 1-8 and Q-I.
@@ -84,13 +103,16 @@ export default function App() {
     <StartScreen state={state} />
   ) : state.mode === 'dig' ? (
     <DigScreen state={state} meters={meters} />
+  ) : view === 'loop' ? (
+    <LoopScreen state={state} meters={meters} view={view} setView={setView} onExport={() => setExporting(true)} setSeq={setSeq} />
   ) : (
-    <MainScreen state={state} meters={meters} selected={selected} setSelected={setSelected} patchPad={patchPad} />
+    <MainScreen state={state} meters={meters} view={view} setView={setView} onExport={() => setExporting(true)} selected={selected} setSelected={setSelected} patchPad={patchPad} />
   );
 
   return (
     <>
       {screen}
+      {exporting && state.loaded && state.mode === 'chop' && <ExportModal state={state} onClose={() => setExporting(false)} />}
       {(dragging || upload) && (
         <div className="drop-overlay" role="status">
           <div className="drop-card">

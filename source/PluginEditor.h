@@ -45,6 +45,7 @@ private:
 
     uint32_t lastMask = 0xffffffffu;
     float lastPlayhead = -2.0f;
+    int lastStep = -2;
 
     SinglePageBrowser web;   // declared last: its options capture `this`
 

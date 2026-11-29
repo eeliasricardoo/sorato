@@ -100,7 +100,42 @@ SoratoEditor::SoratoEditor (SoratoProcessor& p)
                    processor.loadDemoSong();
                    done (true);
                })
-               .withNativeFunction ("uploadChunk", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               .withNativeFunction ("setSequence", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   if (args.size() >= 1)
+                       processor.setSequence (args[0]);
+
+                   done (true);
+               })
+               .withNativeFunction ("setSeqPlaying", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   if (args.size() >= 1)
+                       processor.setSeqPlaying ((bool) args[0]);
+
+                   done (true);
+               })
+               .withNativeFunction ("exportNow", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   done (processor.exportNow (args.size() >= 1 ? args[0] : juce::var()));
+               })
+               .withNativeFunction ("revealFolder", [] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   if (args.size() >= 1)
+                       juce::File (args[0].toString()).revealToUser();
+
+                   done (true);
+               })
+               .withNativeFunction ("undo", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   processor.undo();
+                   done (true);
+               })
+               .withNativeFunction ("redo", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   processor.redo();
+                   done (true);
+               })
+               .withNativeFunction ("uploadChunk",[this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
                {
                    // A file dropped on the window arrives from the page in base64 chunks (the web view gives no file path).
                    // It is rebuilt in Sorato's cache folder and then opened like any other file.
@@ -260,16 +295,19 @@ void SoratoEditor::timerCallback()
     auto& sampler = processor.getSampler();
     const auto mask = sampler.getPlayingMask();
     const auto playhead = sampler.getPlayhead();
+    const int step = processor.isSequencerRunning() ? processor.getSequencer().getCurrentStep() : -1;
 
-    if (mask == lastMask && playhead == lastPlayhead)
+    if (mask == lastMask && playhead == lastPlayhead && step == lastStep)
         return;
 
     lastMask = mask;
     lastPlayhead = playhead;
+    lastStep = step;
 
     auto* o = new juce::DynamicObject();
     o->setProperty ("mask", (int) mask);
     o->setProperty ("playhead", (double) playhead);
+    o->setProperty ("step", step);
     web.emitEventIfBrowserIsVisible ("meters", juce::var (o));
 }
 

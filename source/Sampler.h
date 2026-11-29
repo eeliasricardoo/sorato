@@ -36,6 +36,10 @@ public:
     /** Queues a pad press/release from the UI. Call from the message thread only. */
     void postTrigger (int pad, bool down, float velocity);
 
+    /** Audio thread only: play (or release) a pad at a sample position inside the block that process() is about to render.
+        Used by the step sequencer. */
+    void schedule (int pad, bool down, float velocity, int samplePosition) noexcept;
+
     void setMasterGain (float linear) noexcept   { masterGain.store (linear); }
 
     uint32_t getPlayingMask() const noexcept     { return playingMask.load(); }
@@ -58,6 +62,13 @@ private:
     };
 
     struct Trigger { int pad = 0; bool down = false; float velocity = 1.0f; };
+
+    // One thing to do at a sample position. order: 0 = UI, 1 = sequencer, 2 = MIDI (breaks ties at equal times)
+    struct Event { int pos = 0; int pad = 0; bool down = false; float velocity = 1.0f; int order = 0; };
+    static constexpr int maxScheduled = 256;
+    static constexpr int releaseAllPad = -2;
+    Event sched[maxScheduled];
+    int schedCount = 0;
 
     void syncSample();
     void handleTrigger (int pad, bool down, float velocity);

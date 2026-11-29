@@ -221,10 +221,26 @@ void Sampler::renderVoices (juce::AudioBuffer<float>& out, int startSample, int 
     }
 }
 
+void Sampler::schedule (int pad, bool down, float velocity, int samplePosition) noexcept
+{
+    if (schedCount < maxScheduled)
+        sched[schedCount++] = { samplePosition, pad, down, velocity, 1 };
+}
+
 void Sampler::process (juce::AudioBuffer<float>& out, juce::MidiBuffer& midi)
 {
     out.clear();
     syncSample();
+
+    const int numSamples = out.getNumSamples();
+
+    // Every source of "play this pad now/then" goes into one small list, sorted by time, so the UI,
+    // the host's MIDI and the step sequencer interleave sample-accurately. Fixed size: no allocation.
+    constexpr int capacity = maxScheduled + 256;
+    Event events[capacity];
+    int n = 0;
+
+    auto add = [&] (const Event& e) { if (n < capacity) events[n++] = e; };
 
     // Triggers from the UI take effect at the start of the block.
     {
@@ -237,38 +253,75 @@ void Sampler::process (juce::AudioBuffer<float>& out, juce::MidiBuffer& midi)
             for (int i = 0; i < scope.blockSize1; ++i)
             {
                 const auto& t = fifoData[scope.startIndex1 + i];
-                handleTrigger (t.pad, t.down, t.velocity);
+                add ({ 0, t.pad, t.down, t.velocity, 0 });
             }
 
             for (int i = 0; i < scope.blockSize2; ++i)
             {
                 const auto& t = fifoData[scope.startIndex2 + i];
-                handleTrigger (t.pad, t.down, t.velocity);
+                add ({ 0, t.pad, t.down, t.velocity, 0 });
             }
         }
     }
-
-    const int numSamples = out.getNumSamples();
-    int pos = 0;
 
     for (const auto metadata : midi)
     {
         const auto msg = metadata.getMessage();
         const int t = juce::jlimit (0, numSamples, metadata.samplePosition);
 
-        if (t > pos)
+        if (msg.isNoteOn())
+            add ({ t, padFromNote (msg.getNoteNumber()), true, msg.getFloatVelocity(), 2 });
+        else if (msg.isNoteOff())
+            add ({ t, padFromNote (msg.getNoteNumber()), false, 0.0f, 2 });
+        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            add ({ t, releaseAllPad, false, 0.0f, 2 });
+    }
+
+    for (int i = 0; i < schedCount; ++i)
+    {
+        auto e = sched[i];
+        e.pos = juce::jlimit (0, numSamples, e.pos);
+        add (e);
+    }
+
+    schedCount = 0;
+
+    // insertion sort by time (stable: UI, then MIDI, then sequencer for equal times)
+    for (int i = 1; i < n; ++i)
+    {
+        const Event key = events[i];
+        int j = i - 1;
+
+        while (j >= 0 && (events[j].pos > key.pos || (events[j].pos == key.pos && events[j].order > key.order)))
         {
-            renderVoices (out, pos, t - pos);
-            pos = t;
+            events[j + 1] = events[j];
+            --j;
         }
 
-        if (msg.isNoteOn())
-            handleTrigger (padFromNote (msg.getNoteNumber()), true, msg.getFloatVelocity());
-        else if (msg.isNoteOff())
-            handleTrigger (padFromNote (msg.getNoteNumber()), false, 0.0f);
-        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+        events[j + 1] = key;
+    }
+
+    int pos = 0;
+
+    for (int i = 0; i < n; ++i)
+    {
+        const auto& e = events[i];
+
+        if (e.pos > pos)
+        {
+            renderVoices (out, pos, e.pos - pos);
+            pos = e.pos;
+        }
+
+        if (e.pad == releaseAllPad)
+        {
             for (int p = 0; p < numPads; ++p)
                 releasePad (p);
+        }
+        else
+        {
+            handleTrigger (e.pad, e.down, e.velocity);
+        }
     }
 
     if (pos < numSamples)

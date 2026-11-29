@@ -1,7 +1,9 @@
 // Offline checks for the audio engine: no plugin host, no UI. Run: SoratoTests (exit code 0 = all good).
 
 #include "Analysis.h"
+#include "Exporter.h"
 #include "SampleLoader.h"
+#include "Sequencer.h"
 #include "Sampler.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -260,6 +262,235 @@ int main (int argc, char** argv)
     s2.setSample (demo);
     s2.process (out, m2);
     CHECK (peakOf (out) == 0.0f, "unassigned or out-of-range notes should be silent");
+
+    // ---- step sequencer: exact timing against the host's position -----------------------------------
+    {
+        // A sound that is silent except for a short burst of constant level: its start shows exactly when a pad fired.
+        SampleData::Ptr burst (new SampleData());
+        burst->audio.setSize (2, 4000);
+        burst->audio.clear();
+        burst->sampleRate = 48000.0;
+
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 2000; ++i)
+                burst->audio.setSample (c, i, 1.0f);
+
+        auto makeSampler = [&] (PadMode mode)
+        {
+            auto s = std::make_unique<Sampler>();
+            s->prepare (48000.0);
+            s->setSample (burst);
+            s->pads[0].start.store (0);
+            s->pads[0].end.store (2000);
+            s->pads[0].mode.store ((int) mode);
+            s->pads[0].assigned.store (true);
+            return s;
+        };
+
+        // Runs the sequencer over `bars` bars at 120 BPM (a 16th = 6000 samples) with the given block size and returns
+        // the sample positions where the pad started to sound.
+        auto onsets = [&] (Sequencer& seq, Sampler& sampler, int blockSize, int totalSamples, double startPpq = 0.0)
+        {
+            std::vector<int> found;
+            juce::AudioBuffer<float> out (2, blockSize);
+            juce::MidiBuffer noMidi;
+            bool sounding = false;
+            double ppq = startPpq;
+
+            for (int pos = 0; pos < totalSamples; pos += blockSize)
+            {
+                seq.process (sampler, ppq, 120.0, blockSize, 48000.0);
+                sampler.process (out, noMidi);
+                ppq = startPpq + (double) (pos + blockSize) / 24000.0;
+
+                for (int i = 0; i < blockSize; ++i)
+                {
+                    const bool on = std::abs (out.getSample (0, i)) > 0.0f;
+
+                    if (on && ! sounding && pos + i < totalSamples)
+                        found.push_back (pos + i);
+
+                    sounding = on;
+                }
+            }
+
+            return found;
+        };
+
+        // four on the floor: steps 0, 4, 8, 12 of a 16-step bar = every 24000 samples
+        {
+            auto sampler = makeSampler (PadMode::hit);
+            Sequencer seq;
+            seq.setSteps (16);
+            seq.setRow (0, (1ull << 0) | (1ull << 4) | (1ull << 8) | (1ull << 12));
+
+            const auto a = onsets (seq, *sampler, 512, 96000 * 2);
+            std::printf ("onsets (512-sample blocks):");
+            for (int x : a) std::printf (" %d", x);
+            std::printf ("\n");
+
+            CHECK (a.size() == 8, "expected 8 hits in 2 bars, got %d", (int) a.size());
+            bool exact = a.size() == 8;
+            for (size_t i = 0; i < a.size() && exact; ++i) exact = std::abs (a[i] - (int) i * 24000) <= 1;
+            CHECK (exact, "hits are not on the beat");
+
+            // the block size must not change anything, and nothing may fire twice at a block edge
+            auto sampler2 = makeSampler (PadMode::hit);
+            Sequencer seq2;
+            seq2.setSteps (16);
+            seq2.setRow (0, (1ull << 0) | (1ull << 4) | (1ull << 8) | (1ull << 12));
+            const auto b = onsets (seq2, *sampler2, 331, 96000 * 2);
+            CHECK (b == a, "odd block sizes changed the timing (%d vs %d hits)", (int) b.size(), (int) a.size());
+        }
+
+        // swing delays the odd 16ths by up to half a step (3000 samples at full swing)
+        {
+            auto sampler = makeSampler (PadMode::hit);
+            Sequencer seq;
+            seq.setSteps (16);
+            seq.setSwing (1.0f);
+            seq.setRow (0, (1ull << 1) | (1ull << 3));
+            const auto a = onsets (seq, *sampler, 256, 48000);
+            CHECK (a.size() == 2 && std::abs (a[0] - 9000) <= 1 && std::abs (a[1] - 21000) <= 1, "swing onsets: %d hits", (int) a.size());
+        }
+
+        // a pattern shorter than the bar repeats: 4 steps = every 24000 samples
+        {
+            auto sampler = makeSampler (PadMode::hit);
+            Sequencer seq;
+            seq.setSteps (4);
+            seq.setRow (0, 1ull << 0);
+            const auto a = onsets (seq, *sampler, 512, 24000 * 5);
+            CHECK (a.size() == 5, "short pattern should repeat, got %d hits", (int) a.size());
+        }
+
+        // Hold mode: the sound ends with its step instead of playing on
+        {
+            auto sampler = makeSampler (PadMode::hold);
+            sampler->pads[0].end.store (4000);
+
+            Sequencer seq;
+            seq.setSteps (16);
+            seq.setRow (0, 1ull << 0);
+
+            juce::AudioBuffer<float> out (2, 512);
+            juce::MidiBuffer noMidi;
+            bool endedEarly = false;
+            double ppq = 0.0;
+
+            // fill the whole sound with level so only the release can end it
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < 4000; ++i)
+                    burst->audio.setSample (c, i, 1.0f);
+
+            for (int pos = 0; pos < 24000; pos += 512)
+            {
+                seq.process (*sampler, ppq, 120.0, 512, 48000.0);
+                sampler->process (out, noMidi);
+                ppq += 512.0 / 24000.0;
+
+                if (pos > 8000 && sampler->getPlayingMask() == 0)
+                    endedEarly = true;   // a 4000-sample sound released after one 16th (6000 samples)
+            }
+
+            CHECK (endedEarly, "hold pad should stop at the end of its step");
+        }
+
+        // the host loops or jumps: no crash, and the new position plays from its own step
+        {
+            auto sampler = makeSampler (PadMode::hit);
+            Sequencer seq;
+            seq.setSteps (16);
+            seq.setRow (0, 1ull << 0);
+            juce::AudioBuffer<float> out (2, 512);
+            juce::MidiBuffer noMidi;
+            seq.process (*sampler, 0.0, 120.0, 512, 48000.0);
+            sampler->process (out, noMidi);
+            seq.process (*sampler, 100.0, 120.0, 512, 48000.0);   // jump to bar 26 (step 0 of the pattern)
+            sampler->process (out, noMidi);
+            CHECK (std::abs (out.getSample (0, 0)) > 0.0f || sampler->getPlayingMask() != 0, "jump to a step should still play it");
+            CHECK (seq.getCurrentStep() == 0, "current step %d", seq.getCurrentStep());
+        }
+    }
+
+    // ---- export: chops, MIDI clip, rendered loop ------------------------------------------------------------
+    {
+        const auto loop = makeDemoLoop();
+        const auto result = analyse (*loop, AnalysisSettings());
+
+        Sampler pads;
+        pads.prepare (loop->sampleRate);
+        pads.setSample (loop);
+
+        for (int i = 0; i < (int) result.chops.size() && i < numPads; ++i)
+        {
+            pads.pads[i].start.store ((int64_t) std::llround (result.chops[(size_t) i] * loop->sampleRate));
+            pads.pads[i].end.store (i + 1 < (int) result.chops.size() ? (int64_t) std::llround (result.chops[(size_t) i + 1] * loop->sampleRate) : loop->numSamples());
+            pads.pads[i].assigned.store (true);
+        }
+
+        Sequencer seq;
+        seq.setSteps (16);
+        seq.setRow (0, (1ull << 0) | (1ull << 8));
+        seq.setRow (1, (1ull << 4) | (1ull << 12));
+        seq.setRow (2, 0x5555ull);
+
+        const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sorato_export_test");
+        folder.deleteRecursively();
+
+        ExportOptions opts;
+        opts.bpm = 92.0;
+        const auto r = exportProject (loop, pads, seq, opts, folder);
+        std::printf ("export: %d files, error '%s'\n", r.files.size(), r.error.toRawUTF8());
+
+        CHECK (r.error.isEmpty(), "%s", r.error.toRawUTF8());
+        CHECK (r.files.size() == (int) result.chops.size() + 2, "files %d", r.files.size());
+        CHECK (folder.getChildFile ("Loop.mid").existsAsFile(), "Loop.mid missing");
+        CHECK (folder.getChildFile ("Loop.wav").existsAsFile(), "Loop.wav missing");
+
+        // MIDI: 2 + 2 + 8 note-ons on notes 36, 37, 38
+        juce::MidiFile mf;
+        juce::FileInputStream in (folder.getChildFile ("Loop.mid"));
+        CHECK (in.openedOk() && mf.readFrom (in), "Loop.mid unreadable");
+        int noteOns = 0, kicks = 0;
+
+        if (const auto* track = mf.getTrack (0))
+            for (int i = 0; i < track->getNumEvents(); ++i)
+            {
+                const auto& m = track->getEventPointer (i)->message;
+
+                if (m.isNoteOn()) { ++noteOns; if (m.getNoteNumber() == firstPadNote) ++kicks; }
+            }
+
+        CHECK (noteOns == 12 && kicks == 2, "MIDI note-ons %d (kicks %d)", noteOns, kicks);
+
+        // audio: exactly the length of 16 sixteenths at 92 BPM, and not silent
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (folder.getChildFile ("Loop.wav")));
+        const double expectedSeconds = 16 * 0.25 * 60.0 / 92.0;
+        CHECK (rd != nullptr && std::abs ((double) rd->lengthInSamples / rd->sampleRate - expectedSeconds) < 0.01, "loop length");
+
+        if (rd != nullptr)
+        {
+            juce::AudioBuffer<float> b (2, (int) rd->lengthInSamples);
+            rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+            CHECK (b.getMagnitude (0, b.getNumSamples()) > 0.05f, "loop audio is silent");
+        }
+
+        // a project with no pattern exports chops only, and an empty one reports it
+        Sequencer none;
+        ExportOptions chopsOnly;
+        const auto r2 = exportProject (loop, pads, none, chopsOnly, folder.getChildFile ("chops only"));
+        CHECK (r2.files.size() == (int) result.chops.size(), "chops only: %d files", r2.files.size());
+
+        Sampler empty;
+        ExportOptions all;
+        const auto r3 = exportProject (loop, empty, none, all, folder.getChildFile ("empty"));
+        CHECK (r3.error.isNotEmpty(), "exporting nothing must say so");
+
+        folder.deleteRecursively();
+    }
 
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL GOOD" : "FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;

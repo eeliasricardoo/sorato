@@ -113,7 +113,9 @@ target_sources(Sorato PRIVATE
     source/PluginEditor.cpp
     source/Sampler.cpp
     source/Analysis.cpp
-    source/SampleLoader.cpp)
+    source/SampleLoader.cpp
+    source/Sequencer.cpp
+    source/Exporter.cpp)
 
 target_include_directories(Sorato PRIVATE source)
 
@@ -138,7 +140,9 @@ if(SORATO_BUILD_TESTS)
         tests/main.cpp
         source/Sampler.cpp
         source/Analysis.cpp
-        source/SampleLoader.cpp)
+        source/SampleLoader.cpp
+    source/Sequencer.cpp
+    source/Exporter.cpp)
     target_include_directories(SoratoTests PRIVATE source)
     target_compile_definitions(SoratoTests PRIVATE JUCE_STRICT_REFCOUNTEDPOINTER=1)
     target_link_libraries(SoratoTests
@@ -153,7 +157,9 @@ if(SORATO_BUILD_TESTS)
         source/PluginEditor.cpp
         source/Sampler.cpp
         source/Analysis.cpp
-        source/SampleLoader.cpp)
+        source/SampleLoader.cpp
+    source/Sequencer.cpp
+    source/Exporter.cpp)
     target_include_directories(SoratoFlowTests PRIVATE source)
     target_compile_definitions(SoratoFlowTests PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_STRICT_REFCOUNTEDPOINTER=1 SORATO_VERSION_STRING="${PROJECT_VERSION}")
     target_link_libraries(SoratoFlowTests PRIVATE SoratoUI juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp juce::juce_gui_extra

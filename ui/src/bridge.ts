@@ -1,5 +1,5 @@
 import * as Juce from '@juce-framework/webview';
-import type { Candidate, Meters, PadMode, SoratoState } from './types';
+import type { Candidate, ExportResult, Meters, PadMode, SeqState, SoratoState } from './types';
 import { PREVIEW_BIT, emptyState } from './types';
 
 /** Everything the UI can ask the plugin to do. In a plain browser (npm run dev) a small fake backend answers instead. */
@@ -24,6 +24,14 @@ export interface Backend {
   setPad(index: number, settings: { mode?: PadMode; pitch?: number; gain?: number }): void;
   rechop(maxChops: number, sensitivity: number): void;
   setChops(starts: number[]): void;
+  /** Replaces the loop pattern (steps, swing and the 0/1 rows). */
+  setSequence(seq: Pick<SeqState, 'steps' | 'swing' | 'pattern'>): void;
+  /** Plays the loop on Sorato's own clock. The host's play button drives it too. */
+  setSeqPlaying(playing: boolean): void;
+  exportNow(options: { chops: boolean; loopMidi: boolean; loopAudio: boolean }): Promise<ExportResult>;
+  revealFolder(path: string): void;
+  undo(): void;
+  redo(): void;
   /** A file dropped on the window: sent to the plugin in chunks (the web view gives no file path). */
   uploadFile(file: File, onProgress?: (fraction: number) => void): Promise<void>;
 }
@@ -60,6 +68,12 @@ function juceBackend(): Backend {
   const rechop = fn('rechop');
   const setChops = fn('setChops');
   const uploadChunk = fn('uploadChunk');
+  const setSequence = fn('setSequence');
+  const setSeqPlaying = fn('setSeqPlaying');
+  const exportNow = fn('exportNow');
+  const revealFolder = fn('revealFolder');
+  const undo = fn('undo');
+  const redo = fn('redo');
 
   return {
     getState: async () => (await getState()) as SoratoState,
@@ -74,6 +88,12 @@ function juceBackend(): Backend {
     setPad: (i, s) => void setPad(i, s),
     rechop: (n, s) => void rechop(n, s),
     setChops: (c) => void setChops(c),
+    setSequence: (s) => void setSequence(s),
+    setSeqPlaying: (p) => void setSeqPlaying(p),
+    exportNow: async (o) => (await exportNow(o)) as ExportResult,
+    revealFolder: (p) => void revealFolder(p),
+    undo: () => void undo(),
+    redo: () => void redo(),
     uploadFile: async (file, onProgress) => {
       const CHUNK = 512 * 1024;
       const total = Math.max(1, Math.ceil(file.size / CHUNK));
@@ -198,15 +218,15 @@ function mockBackend(): Backend {
     },
     preview: (a, b) => {
       mask |= PREVIEW_BIT;
-      emit('meters', { mask, playhead: (a + (b - a) * 0.3) / (state.duration ?? SONG) } satisfies Meters);
+      emit('meters', { mask, playhead: (a + (b - a) * 0.3) / (state.duration ?? SONG), step: -1 } satisfies Meters);
     },
     stopPreview: () => {
       mask &= ~PREVIEW_BIT;
-      emit('meters', { mask, playhead: -1 } satisfies Meters);
+      emit('meters', { mask, playhead: -1, step: -1 } satisfies Meters);
     },
     pickRegion: (a, b) => {
       mask &= ~PREVIEW_BIT;
-      emit('meters', { mask, playhead: -1 } satisfies Meters);
+      emit('meters', { mask, playhead: -1, step: -1 } satisfies Meters);
       const m = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
       showChop(`Demo song [${m(a)}-${m(b)}]`, b - a, { hasSource: true, regionStart: a, regionEnd: b, sourceName: 'Demo song.wav', candidates: source?.candidates ?? [] });
     },
@@ -218,7 +238,7 @@ function mockBackend(): Backend {
     },
     triggerPad: (i, down) => {
       mask = down ? mask | (1 << i) : mask & ~(1 << i);
-      emit('meters', { mask, playhead: down ? 0.4 : -1 } satisfies Meters);
+      emit('meters', { mask, playhead: down ? 0.4 : -1, step: -1 } satisfies Meters);
     },
     setPad: (i, s) => {
       state.pads[i] = { ...state.pads[i], ...s } as SoratoState['pads'][number];
@@ -233,6 +253,22 @@ function mockBackend(): Backend {
       assign();
       push();
     },
+    setSequence: (seq) => {
+      state.seq = { ...state.seq, ...seq };
+    },
+    setSeqPlaying: (playing) => {
+      state.seq = { ...state.seq, playing };
+      push();
+      if (!playing) emit('meters', { mask, playhead: -1, step: -1 } satisfies Meters);
+    },
+    exportNow: async (o) => {
+      await new Promise((r) => setTimeout(r, 300));
+      const files = [...(o.chops ? state.chops.map((_, i) => `${String(i + 1).padStart(2, '0')} Chop ${i + 1}.wav`) : []), ...(o.loopMidi ? ['Loop.mid'] : []), ...(o.loopAudio ? ['Loop.wav'] : [])];
+      return files.length ? { ok: true, folder: 'Documents\\Sorato\\Demo loop', files, error: '' } : { ok: false, folder: '', files: [], error: 'Nothing was exported. Pick at least one item.' };
+    },
+    revealFolder: () => {},
+    undo: () => {},
+    redo: () => {},
     uploadFile: async (_file, onProgress) => {
       for (let i = 1; i <= 4; i++) {
         await new Promise((r) => setTimeout(r, 120));

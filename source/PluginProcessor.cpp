@@ -219,7 +219,11 @@ void SoratoProcessor::timerCallback()
 
 void SoratoProcessor::prepareToPlay (double sampleRate, int)
 {
+    sampleRateHz = sampleRate;
     sampler.prepare (sampleRate);
+    sequencer.reset();
+    internalPpq = 0.0;
+    wasRunning = false;
 }
 
 bool SoratoProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -231,6 +235,62 @@ void SoratoProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
 {
     juce::ScopedNoDenormals noDenormals;
     sampler.setMasterGain (juce::Decibels::decibelsToGain (gainParam->load()));
+
+    // Where are we in the song? The host's position wins; without one (standalone, or the host is stopped)
+    // the loop can run on Sorato's own clock.
+    bool hostPlaying = false;
+    double hostPpq = 0.0, hostBpm = 0.0;
+
+    if (auto* head = getPlayHead())
+    {
+        if (const auto pos = head->getPosition())
+        {
+            hostPlaying = pos->getIsPlaying();
+
+            if (const auto b = pos->getBpm())
+                hostBpm = *b;
+
+            if (const auto p = pos->getPpqPosition())
+                hostPpq = *p;
+        }
+    }
+
+    const double tempo = hostBpm > 0.0 ? hostBpm : fallbackBpm.load();
+    const int n = buffer.getNumSamples();
+    bool run = false;
+    double ppqStart = 0.0;
+
+    if (hostPlaying)
+    {
+        run = true;
+        ppqStart = hostPpq;
+        internalPpq = 0.0;
+    }
+    else if (internalPlaying.load())
+    {
+        run = true;
+        ppqStart = internalPpq;
+        internalPpq += (double) n * tempo / (60.0 * sampleRateHz);
+    }
+    else
+    {
+        internalPpq = 0.0;
+    }
+
+    if (run)
+    {
+        sequencer.process (sampler, ppqStart, tempo, n, sampleRateHz);
+        wasRunning = true;
+    }
+    else if (wasRunning)
+    {
+        sequencer.releaseAll (sampler);
+        sequencer.setStopped();
+        sequencer.reset();
+        wasRunning = false;
+    }
+
+    seqRunning.store (run);
     sampler.process (buffer, midi);
 }
 
@@ -341,6 +401,8 @@ void SoratoProcessor::rechop (int maxChops, float sensitivity)
     if (sample == nullptr || digMode)
         return;
 
+    pushUndo ("rechop");
+
     lastSettings.maxChops = juce::jlimit (1, numPads, maxChops);
     lastSettings.sensitivity = juce::jlimit (0.0f, 1.0f, sensitivity);
 
@@ -381,6 +443,12 @@ void SoratoProcessor::applyResult (JobResult&& r)
         sourceBpm = r.sourceBpm;
     }
 
+    if (sample != r.data)
+    {
+        undoStack.clear();   // snapshots only make sense for the sound they were taken on
+        redoStack.clear();
+    }
+
     sample = r.data;
     digMode = r.digMode;
     regionStart = r.regionStart;
@@ -391,6 +459,7 @@ void SoratoProcessor::applyResult (JobResult&& r)
     chopStarts = std::move (r.analysis.chops);
     bpm = r.analysis.bpm;
     bpmConfidence = r.analysis.bpmConfidence;
+    fallbackBpm.store (bpm > 0.0 ? bpm : (sourceBpm > 0.0 ? sourceBpm : 120.0));
 
     assignPads();
     sendChangeMessage();
@@ -427,6 +496,8 @@ void SoratoProcessor::setChopStarts (std::vector<double> starts)
     if (sample == nullptr || digMode)
         return;
 
+    pushUndo ("chops");
+
     const double duration = sample->durationSeconds();
 
     for (auto& s : starts)
@@ -455,6 +526,8 @@ void SoratoProcessor::setPad (int index, const juce::var& settings)
     if (index < 0 || index >= numPads)
         return;
 
+    pushUndo ("pad" + juce::String (index));
+
     auto& p = sampler.pads[index];
 
     if (settings.hasProperty ("mode"))
@@ -465,6 +538,157 @@ void SoratoProcessor::setPad (int index, const juce::var& settings)
 
     if (settings.hasProperty ("gain"))
         p.gain.store (juce::jlimit (0.0f, 1.5f, (float) (double) settings["gain"]));
+}
+
+//==============================================================================  loop pattern, export, undo
+
+void SoratoProcessor::setSequence (const juce::var& seq)
+{
+    pushUndo ("seq");
+
+    if (seq.hasProperty ("steps"))
+        sequencer.setSteps (juce::jlimit (1, Sequencer::maxSteps, (int) seq["steps"]));
+
+    if (seq.hasProperty ("swing"))
+        sequencer.setSwing ((float) (double) seq["swing"]);
+
+    if (const auto* rows = seq["pattern"].getArray())
+    {
+        for (int pad = 0; pad < numPads; ++pad)
+        {
+            uint64_t bits = 0;
+
+            if (pad < rows->size())
+                if (const auto* steps = (*rows)[pad].getArray())
+                    for (int s = 0; s < steps->size() && s < Sequencer::maxSteps; ++s)
+                        if ((int) (*steps)[s] != 0)
+                            bits |= (1ull << s);
+
+            sequencer.setRow (pad, bits);
+        }
+    }
+}
+
+void SoratoProcessor::setSeqPlaying (bool shouldPlay)
+{
+    internalPlaying.store (shouldPlay);
+    sendChangeMessage();
+}
+
+juce::var SoratoProcessor::exportNow (const juce::var& options)
+{
+    auto* result = new juce::DynamicObject();
+    juce::var out (result);
+
+    if (sample == nullptr || digMode)
+    {
+        result->setProperty ("ok", false);
+        result->setProperty ("error", "Choose a part of the song first, then export.");
+        return out;
+    }
+
+    ExportOptions o;
+    o.chops = ! options.hasProperty ("chops") || (bool) options["chops"];
+    o.loopMidi = ! options.hasProperty ("loopMidi") || (bool) options["loopMidi"];
+    o.loopAudio = ! options.hasProperty ("loopAudio") || (bool) options["loopAudio"];
+    o.bpm = bpm > 0.0 ? bpm : fallbackBpm.load();
+
+    const auto baseName = juce::File::createLegalFileName (sample->name.upToLastOccurrenceOf (".", false, false));
+    const auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                            .getChildFile ("Sorato").getChildFile (baseName.isEmpty() ? juce::String ("Sorato export") : baseName);
+
+    const auto r = exportProject (sample, sampler, sequencer, o, folder);
+
+    result->setProperty ("ok", r.error.isEmpty());
+    result->setProperty ("folder", r.folder.getFullPathName());
+    result->setProperty ("error", r.error);
+
+    juce::Array<juce::var> files;
+
+    for (const auto& f : r.files)
+        files.add (juce::File (f).getFileName());
+
+    result->setProperty ("files", files);
+    return out;
+}
+
+SoratoProcessor::Snapshot SoratoProcessor::takeSnapshot() const
+{
+    Snapshot s;
+    s.chops = chopStarts;
+
+    for (int i = 0; i < numPads; ++i)
+    {
+        s.mode[i] = sampler.pads[i].mode.load();
+        s.pitch[i] = sampler.pads[i].pitch.load();
+        s.gain[i] = sampler.pads[i].gain.load();
+        s.rows[i] = sequencer.getRow (i);
+    }
+
+    s.steps = sequencer.getSteps();
+    s.swing = sequencer.getSwing();
+    return s;
+}
+
+void SoratoProcessor::applySnapshot (const Snapshot& s)
+{
+    chopStarts = s.chops;
+
+    for (int i = 0; i < numPads; ++i)
+    {
+        sampler.pads[i].mode.store (s.mode[i]);
+        sampler.pads[i].pitch.store (s.pitch[i]);
+        sampler.pads[i].gain.store (s.gain[i]);
+        sequencer.setRow (i, s.rows[i]);
+    }
+
+    sequencer.setSteps (s.steps);
+    sequencer.setSwing (s.swing);
+    assignPads();
+}
+
+void SoratoProcessor::pushUndo (const juce::String& kind)
+{
+    const auto now = juce::Time::getMillisecondCounter();
+
+    // dragging a slider makes many tiny edits: they count as one step
+    if (kind == lastUndoKind && (juce::int32) (now - lastUndoTime) < 600)
+    {
+        lastUndoTime = now;
+        return;
+    }
+
+    lastUndoKind = kind;
+    lastUndoTime = now;
+    undoStack.push_back (takeSnapshot());
+    redoStack.clear();
+
+    if (undoStack.size() > 100)
+        undoStack.erase (undoStack.begin());
+}
+
+void SoratoProcessor::undo()
+{
+    if (undoStack.empty())
+        return;
+
+    redoStack.push_back (takeSnapshot());
+    applySnapshot (undoStack.back());
+    undoStack.pop_back();
+    lastUndoKind = {};
+    sendChangeMessage();
+}
+
+void SoratoProcessor::redo()
+{
+    if (redoStack.empty())
+        return;
+
+    undoStack.push_back (takeSnapshot());
+    applySnapshot (redoStack.back());
+    redoStack.pop_back();
+    lastUndoKind = {};
+    sendChangeMessage();
 }
 
 void SoratoProcessor::triggerPad (int index, bool down, float velocity)
@@ -562,6 +786,31 @@ juce::var SoratoProcessor::buildStateVar() const
     }
 
     o->setProperty ("pads", padArray);
+
+    // the loop pattern
+    auto* so = new juce::DynamicObject();
+    const int steps = sequencer.getSteps();
+    juce::Array<juce::var> rowsOut;
+
+    for (int pad = 0; pad < numPads; ++pad)
+    {
+        juce::Array<juce::var> row;
+        const auto bits = sequencer.getRow (pad);
+
+        for (int s = 0; s < steps; ++s)
+            row.add ((int) ((bits >> s) & 1ull));
+
+        rowsOut.add (row);
+    }
+
+    so->setProperty ("steps", steps);
+    so->setProperty ("swing", std::round ((double) sequencer.getSwing() * 100.0) / 100.0);
+    so->setProperty ("pattern", rowsOut);
+    so->setProperty ("playing", internalPlaying.load());
+    o->setProperty ("seq", juce::var (so));
+    o->setProperty ("tempo", std::round (fallbackBpm.load() * 10.0) / 10.0);
+    o->setProperty ("canUndo", ! undoStack.empty());
+    o->setProperty ("canRedo", ! redoStack.empty());
     return state;
 }
 
@@ -613,6 +862,17 @@ void SoratoProcessor::getStateInformation (juce::MemoryBlock& destData)
     }
 
     tree.appendChild (padsTree, nullptr);
+
+    // loop pattern: one hex number per pad (bit n = step n)
+    juce::StringArray rowStrings;
+
+    for (int pad = 0; pad < numPads; ++pad)
+        rowStrings.add (juce::String::toHexString ((juce::int64) sequencer.getRow (pad)));
+
+    tree.setProperty ("seqRows", rowStrings.joinIntoString (","), nullptr);
+    tree.setProperty ("seqSteps", sequencer.getSteps(), nullptr);
+    tree.setProperty ("seqSwing", (double) sequencer.getSwing(), nullptr);
+
     tree.appendChild (apvts.copyState(), nullptr);
 
     juce::MemoryOutputStream stream (destData, false);
@@ -652,6 +912,19 @@ void SoratoProcessor::restoreFromState (const juce::ValueTree& tree)
         apvts.replaceState (params);
 
     applyPadSettingsFrom (tree.getChildWithName ("Pads"));
+
+    {
+        const auto rows = juce::StringArray::fromTokens (tree["seqRows"].toString(), ",", "");
+
+        for (int pad = 0; pad < numPads && pad < rows.size(); ++pad)
+            sequencer.setRow (pad, (uint64_t) rows[pad].getHexValue64());
+
+        if (tree.hasProperty ("seqSteps"))
+            sequencer.setSteps ((int) tree["seqSteps"]);
+
+        if (tree.hasProperty ("seqSwing"))
+            sequencer.setSwing ((float) (double) tree["seqSwing"]);
+    }
 
     lastSettings.maxChops = juce::jlimit (1, numPads, (int) tree.getProperty ("maxChops", 8));
     lastSettings.sensitivity = juce::jlimit (0.0f, 1.0f, (float) (double) tree.getProperty ("sensitivity", 0.5));

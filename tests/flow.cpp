@@ -105,6 +105,59 @@ int main()
 
         CHECK (padPeak > 0.02f, "pad 1 should sound, peak %.3f", padPeak);
 
+        // 3b. the loop: write a pattern, hear it on Sorato's own clock, undo it, redo it, export it
+        auto makePattern = [] (bool filled)
+        {
+            juce::Array<juce::var> rows;
+
+            for (int pad = 0; pad < numPads; ++pad)
+            {
+                juce::Array<juce::var> row;
+
+                for (int s = 0; s < 16; ++s)
+                    row.add ((filled && pad < 2 && s % 4 == (pad == 0 ? 0 : 2)) ? 1 : 0);
+
+                rows.add (row);
+            }
+
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("steps", 16);
+            o->setProperty ("swing", 0.0);
+            o->setProperty ("pattern", rows);
+            return juce::var (o);
+        };
+
+        p.setSequence (makePattern (true));
+        CHECK ((int) field (p.buildStateVar(), "seq")["pattern"][0][0] == 1, "step 0 of pad 1 should be on");
+        CHECK ((int) field (p.buildStateVar(), "seq")["pattern"][1][2] == 1, "step 2 of pad 2 should be on");
+        CHECK ((bool) field (p.buildStateVar(), "canUndo"), "a pattern edit should be undoable");
+
+        p.setSeqPlaying (true);
+        float loopPeak = 0.0f;
+
+        for (int i = 0; i < 400; ++i)
+        {
+            midi.clear();
+            p.processBlock (out, midi);
+            loopPeak = std::max (loopPeak, out.getMagnitude (0, 512));
+        }
+
+        CHECK (loopPeak > 0.02f, "the loop should sound on Sorato's clock, peak %.3f", loopPeak);
+        CHECK (p.isSequencerRunning(), "sequencer should be running");
+        p.setSeqPlaying (false);
+        for (int i = 0; i < 40; ++i) { midi.clear(); p.processBlock (out, midi); }
+        CHECK (! p.isSequencerRunning(), "sequencer should have stopped");
+
+        p.undo();
+        CHECK ((int) field (p.buildStateVar(), "seq")["pattern"][0][0] == 0, "undo should remove the pattern");
+        p.redo();
+        CHECK ((int) field (p.buildStateVar(), "seq")["pattern"][0][0] == 1, "redo should bring it back");
+
+        const auto exported = p.exportNow (juce::var());
+        CHECK ((bool) field (exported, "ok"), "export failed: %s", field (exported, "error").toString().toRawUTF8());
+        CHECK ((int) field (exported, "files").size() >= assigned + 2, "exported files %d", (int) field (exported, "files").size());
+        juce::File (field (exported, "folder").toString()).deleteRecursively();
+
         // 4. save the project and restore it into a fresh plugin
         juce::MemoryBlock saved;
         p.getStateInformation (saved);
@@ -120,6 +173,7 @@ int main()
         CHECK (std::abs ((double) field (r, "regionStart") - start) < 0.01, "restored region start");
         CHECK (field (r, "chops").size() == field (s, "chops").size(), "restored chops %d vs %d", (int) field (r, "chops").size(), (int) field (s, "chops").size());
         CHECK (field (r, "candidates").size() >= 2, "restored suggestions");
+        CHECK ((int) field (r, "seq")["pattern"][0][0] == 1 && (int) field (r, "seq")["pattern"][1][2] == 1, "the loop pattern should be saved with the project");
 
         // 5. back to the song
         q.backToSong();

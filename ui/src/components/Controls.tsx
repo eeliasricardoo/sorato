@@ -33,7 +33,7 @@ export function Button({ children, kind = 'secondary', onClick, disabled }: { ch
   );
 }
 
-export function Banner({ tone, title, children, action }: { tone: 'danger' | 'warn' | 'info'; title: string; children?: ReactNode; action?: ReactNode }) {
+export function Banner({ tone, title, children, action }: { tone: 'danger' | 'warn' | 'info' | 'success'; title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className={`banner ${tone}`} role="alert">
       <div className="banner-text">
@@ -42,5 +42,18 @@ export function Banner({ tone, title, children, action }: { tone: 'danger' | 'wa
       </div>
       {action}
     </div>
+  );
+}
+
+export function Checkbox({ checked, onChange, label, hint, right }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string; right?: string }) {
+  return (
+    <button className={`check-row ${checked ? 'on' : ''}`} role="checkbox" aria-checked={checked} onClick={() => onChange(!checked)}>
+      <span className="check-box">{checked ? '✓' : ''}</span>
+      <span className="check-text">
+        <strong>{label}</strong>
+        {hint && <span className="caption">{hint}</span>}
+      </span>
+      {right && <span className="caption">{right}</span>}
+    </button>
   );
 }

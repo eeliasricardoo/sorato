@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { backend } from '../bridge';
 import type { Meters, PadMode, PadState, SoratoState } from '../types';
 import { PAD_KEYS, formatTime, padColor } from '../theme';
+import { TopBar } from '../components/TopBar';
+import type { View } from '../components/TopBar';
 import { Banner, Button, Segmented, Slider } from '../components/Controls';
 import { PadGrid } from '../components/PadGrid';
 import { Waveform } from '../components/Waveform';
@@ -9,6 +11,9 @@ import { Waveform } from '../components/Waveform';
 interface Props {
   state: SoratoState;
   meters: Meters;
+  view: View;
+  setView: (v: View) => void;
+  onExport: () => void;
   selected: number;
   setSelected: (i: number) => void;
   patchPad: (index: number, patch: Partial<Pick<PadState, 'mode' | 'pitch' | 'gain'>>) => void;
@@ -22,7 +27,7 @@ const MODES = [
 
 const COUNTS = [4, 8, 12, 16].map((n) => ({ value: n, label: String(n) }));
 
-export function MainScreen({ state, meters, selected, setSelected, patchPad }: Props) {
+export function MainScreen({ state, meters, view, setView, onExport, selected, setSelected, patchPad }: Props) {
   const [count, setCount] = useState(8);
   const [sensitivity, setSensitivity] = useState(0.5);
   const pad = state.pads[selected];
@@ -31,21 +36,7 @@ export function MainScreen({ state, meters, selected, setSelected, patchPad }: P
 
   return (
     <div className="screen main">
-      <header className="topbar">
-        <div className="logo">
-          <span className="logo-dot" />
-          sorato
-        </div>
-        <button className="sample-pill" onClick={() => void backend.browse()} title="Open another sound">
-          <strong>{state.name}</strong>
-          {state.bpm ? <span>{Math.round(state.bpm)} BPM</span> : null}
-          <span>{formatTime(duration)}</span>
-        </button>
-        <div className="row">
-          {state.hasSource && <Button onClick={() => backend.backToSong()}>◀ Back to the song</Button>}
-          <Button onClick={() => void backend.browse()}>Open…</Button>
-        </div>
-      </header>
+      <TopBar state={state} view={view} setView={setView} onExport={onExport} />
 
       {state.error && (
         <div className="banner-slot">

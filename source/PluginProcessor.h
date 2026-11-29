@@ -2,7 +2,9 @@
 
 #include "Analysis.h"
 #include "Common.h"
+#include "Exporter.h"
 #include "Sampler.h"
+#include "Sequencer.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_events/juce_events.h>
@@ -85,8 +87,21 @@ public:
     void setPad (int index, const juce::var& settings);
     void triggerPad (int index, bool down, float velocity);
 
+    /** The loop pattern: { steps, swing, pattern: [[0/1 per step] per pad] }. */
+    void setSequence (const juce::var& sequence);
+    /** Plays the pattern on Sorato's own clock. When the host is playing, the host's position is used instead. */
+    void setSeqPlaying (bool shouldPlay);
+
+    /** Writes chops / loop MIDI / loop audio into Documents/Sorato/<name>. Returns { ok, folder, files, error }. */
+    juce::var exportNow (const juce::var& options);
+
+    void undo();
+    void redo();
+
     juce::var buildStateVar() const;
     Sampler& getSampler() noexcept { return sampler; }
+    Sequencer& getSequencer() noexcept { return sequencer; }
+    bool isSequencerRunning() const noexcept { return seqRunning.load(); }
 
     void applyResult (JobResult&& result);   // called by the worker through the message thread
 
@@ -102,8 +117,36 @@ private:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
+    // undo / redo: snapshots of everything the user edits on one sound
+    struct Snapshot
+    {
+        std::vector<double> chops;
+        int mode[numPads] = {};
+        float pitch[numPads] = {}, gain[numPads] = {};
+        uint64_t rows[numPads] = {};
+        int steps = 16;
+        float swing = 0.0f;
+    };
+
+    Snapshot takeSnapshot() const;
+    void applySnapshot (const Snapshot& s);
+    void pushUndo (const juce::String& kind);
+
+    std::vector<Snapshot> undoStack, redoStack;
+    juce::String lastUndoKind;
+    juce::uint32 lastUndoTime = 0;
+
     Sampler sampler;
+    Sequencer sequencer;
     std::atomic<float>* gainParam = nullptr;
+
+    // transport for the sequencer (audio thread unless noted)
+    std::atomic<bool> internalPlaying { false };   // set from the UI
+    std::atomic<bool> seqRunning { false };
+    std::atomic<double> fallbackBpm { 120.0 };      // used when the host gives no tempo
+    double internalPpq = 0.0;
+    bool wasRunning = false;
+    double sampleRateHz = 44100.0;
 
     // Message-thread state describing what is loaded.
     SampleData::Ptr sample;            // what the sampler plays now

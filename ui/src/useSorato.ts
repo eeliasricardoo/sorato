@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { backend, onEvent } from './bridge';
-import type { Meters, PadState, SoratoState } from './types';
+import type { Meters, PadState, SeqState, SoratoState } from './types';
 import { emptyState } from './types';
 
 /** Keeps the UI in sync with the plugin: full state when something is loaded or re-chopped, small meters 30x per second. */
 export function useSorato() {
   const [state, setState] = useState<SoratoState>(emptyState);
-  const [meters, setMeters] = useState<Meters>({ mask: 0, playhead: -1 });
+  const [meters, setMeters] = useState<Meters>({ mask: 0, playhead: -1, step: -1 });
 
   useEffect(() => {
     let alive = true;
@@ -26,5 +26,11 @@ export function useSorato() {
     backend.setPad(index, patch);
   }, []);
 
-  return { state, meters, patchPad };
+  /** The loop pattern changed: show it at once and send the whole pattern to the plugin. */
+  const setSeq = useCallback((next: Pick<SeqState, 'steps' | 'swing' | 'pattern'>) => {
+    setState((s) => ({ ...s, seq: { ...s.seq, ...next } }));
+    backend.setSequence(next);
+  }, []);
+
+  return { state, meters, patchPad, setSeq };
 }
