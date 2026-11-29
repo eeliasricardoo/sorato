@@ -1,0 +1,11 @@
+build/
+cmake-build-*/
+out/
+.vs/
+.idea/
+.vscode/
+*.user
+ui/node_modules/
+ui/dist/
+models/*.onnx
+.DS_Store
