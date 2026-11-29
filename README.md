@@ -3,7 +3,7 @@
 A sampler plugin for FL Studio (Windows and macOS). Open a sound, Sorato finds the best places to chop it,
 and you play the chops on 16 pads, with the mouse, the computer keyboard, or the piano roll.
 
-Personal study project. Built with C++20, JUCE 9 and a React interface shown in the plugin's web view.
+A product in development. Built with C++20, JUCE 9 and a React interface shown in the plugin's web view.
 
 **Status: phase 0-3.** Open an old song and Sorato suggests its best 2- or 4-bar loops (ranked, with a preview on loop); choose one and it is chopped automatically onto 16 pads (Hit / Hold / Loop,
 pitch, volume), drag chop lines, save with the FL project. Not built yet: stem separation, loop builder, export.
