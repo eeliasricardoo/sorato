@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { backend } from './bridge';
 import { PAD_KEYS } from './theme';
 import { useSorato } from './useSorato';
+import { DigScreen } from './screens/DigScreen';
 import { MainScreen } from './screens/MainScreen';
 import { StartScreen } from './screens/StartScreen';
 
@@ -12,7 +13,7 @@ export default function App() {
 
   // Computer keyboard plays the pads: 1-8 and Q-I.
   useEffect(() => {
-    if (!state.loaded) return;
+    if (!state.loaded || state.mode !== 'chop') return;
     const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'range');
     const down = (e: KeyboardEvent) => {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
@@ -41,11 +42,9 @@ export default function App() {
       window.removeEventListener('blur', releaseAll);
       releaseAll();
     };
-  }, [state.loaded]);
+  }, [state.loaded, state.mode]);
 
-  return state.loaded ? (
-    <MainScreen state={state} meters={meters} selected={selected} setSelected={setSelected} patchPad={patchPad} />
-  ) : (
-    <StartScreen state={state} />
-  );
+  if (!state.loaded) return <StartScreen state={state} />;
+  if (state.mode === 'dig') return <DigScreen state={state} meters={meters} />;
+  return <MainScreen state={state} meters={meters} selected={selected} setSelected={setSelected} patchPad={patchPad} />;
 }

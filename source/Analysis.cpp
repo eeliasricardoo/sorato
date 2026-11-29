@@ -37,7 +37,7 @@ namespace
     }
 
     /** Spectral flux: how much the (log) spectrum grows from one frame to the next. Peaks = note/drum attacks. */
-    std::vector<float> spectralFlux (const std::vector<float>& mono)
+    std::vector<float> spectralFlux (const std::vector<float>& mono, int loBin = 1, int hiBin = fftSize / 2)
     {
         const int numFrames = mono.size() > (size_t) fftSize ? (int) ((mono.size() - (size_t) fftSize) / (size_t) hopSize) + 1 : 0;
         std::vector<float> flux ((size_t) std::max (numFrames, 0), 0.0f);
@@ -68,7 +68,7 @@ namespace
 
             float sum = 0.0f;
 
-            for (int k = 1; k <= fftSize / 2; ++k)
+            for (int k = loBin; k <= hiBin; ++k)
             {
                 const float mag = std::log1p (frame[(size_t) k] * 10.0f);
                 sum += std::max (0.0f, mag - prev[(size_t) k]);
@@ -327,6 +327,389 @@ std::vector<double> findChops (const SampleData& sample, const AnalysisSettings&
     }
 
     return chops;
+}
+
+//==============================================================================  digging: best loops of a song
+
+namespace
+{
+    constexpr int numBands = 24;
+
+    struct BeatGrid
+    {
+        bool valid = false;
+        double bpm = 0.0;
+        double barSeconds = 0.0;
+        double firstBar = 0.0;   // seconds: start of a bar (the strongest beat of the four)
+    };
+
+    /** Tempo, then the beat phase that lines up best with the onset curve, then which of 4 beats is the "one". */
+    BeatGrid buildBeatGrid (const std::vector<float>& flux, const std::vector<float>& lowFlux, double sampleRate)
+    {
+        BeatGrid grid;
+        double bpm0 = 0.0, conf = 0.0;
+        estimateTempo (flux, sampleRate, bpm0, conf);
+
+        const int n = (int) flux.size();
+
+        if (bpm0 <= 0.0 || n < 64)
+            return grid;
+
+        const double fr = sampleRate / (double) hopSize;
+
+        auto F = [&] (double x)
+        {
+            if (x < 0.0 || x >= (double) n - 1.0)
+                return 0.0;
+
+            const int i = (int) x;
+            const double f = x - (double) i;
+            return (double) flux[(size_t) i] * (1.0 - f) + (double) flux[(size_t) i + 1] * f;
+        };
+
+        double bestScore = -1.0, bestBpm = bpm0, bestPhase = 0.0;
+
+        for (double b = bpm0 * 0.97; b <= bpm0 * 1.03; b += 0.05)
+        {
+            const double p = 60.0 * fr / b;
+
+            for (double ph = 0.0; ph < p; ph += 0.5)
+            {
+                double s = 0.0;
+                int cnt = 0;
+
+                for (double x = ph; x < (double) n - 1.0; x += p)
+                {
+                    s += F (x);
+                    ++cnt;
+                }
+
+                s /= (double) std::max (1, cnt);
+
+                if (s > bestScore)
+                {
+                    bestScore = s;
+                    bestBpm = b;
+                    bestPhase = ph;
+                }
+            }
+        }
+
+        const double p = 60.0 * fr / bestBpm;
+
+        // Which beat of the four is the "one"? Bass drum and bass land there far more often than on the
+        // snare beats, so the low band counts most; the full-range onset energy breaks ties.
+        auto FL = [&] (double x)
+        {
+            if (lowFlux.size() < 2 || x < 0.0 || x >= (double) lowFlux.size() - 1.0)
+                return 0.0;
+
+            const int i = (int) x;
+            const double f = x - (double) i;
+            return (double) lowFlux[(size_t) i] * (1.0 - f) + (double) lowFlux[(size_t) i + 1] * f;
+        };
+
+        double fullSum[4] = {}, lowSum[4] = {}, classCount[4] = {};
+
+        for (int k = 0;; ++k)
+        {
+            const double x = bestPhase + (double) k * p;
+
+            if (x >= (double) n - 1.0)
+                break;
+
+            fullSum[k % 4] += F (x);
+            lowSum[k % 4] += FL (x);
+            classCount[k % 4] += 1.0;
+        }
+
+        double maxFull = 1.0e-9, maxLow = 1.0e-9;
+
+        for (int c = 0; c < 4; ++c)
+        {
+            if (classCount[c] > 0.0)
+            {
+                fullSum[c] /= classCount[c];
+                lowSum[c] /= classCount[c];
+            }
+
+            maxFull = std::max (maxFull, fullSum[c]);
+            maxLow = std::max (maxLow, lowSum[c]);
+        }
+
+        int best = 0;
+        double bestScore2 = -1.0;
+
+        for (int c = 0; c < 4; ++c)
+        {
+            const double s = 0.7 * lowSum[c] / maxLow + 0.3 * fullSum[c] / maxFull;
+
+            if (s > bestScore2)
+            {
+                bestScore2 = s;
+                best = c;
+            }
+        }
+
+        grid.valid = true;
+        grid.bpm = bestBpm;
+        grid.barSeconds = 4.0 * 60.0 / bestBpm;
+        grid.firstBar = (bestPhase + (double) best * p + 1.0) / fr;   // +1 frame: frame f is centred at (f+1)*hop
+        return grid;
+    }
+
+    struct BarFeature
+    {
+        float profile[numBands] = {};
+        float rms = 0.0f;
+        float onsets = 0.0f;   // onset energy per second
+    };
+
+    float cosine (const float* a, const float* b, const float* mean)
+    {
+        double ab = 0.0, aa = 0.0, bb = 0.0;
+
+        for (int i = 0; i < numBands; ++i)
+        {
+            const double x = (double) a[i] - (double) mean[i];
+            const double y = (double) b[i] - (double) mean[i];
+            ab += x * y;
+            aa += x * x;
+            bb += y * y;
+        }
+
+        return (aa > 1.0e-12 && bb > 1.0e-12) ? (float) (ab / std::sqrt (aa * bb)) : 0.0f;
+    }
+
+    float percentile (std::vector<float> v, float q)
+    {
+        if (v.empty())
+            return 0.0f;
+
+        const size_t k = std::min (v.size() - 1, (size_t) std::floor (q * (float) (v.size() - 1)));
+        std::nth_element (v.begin(), v.begin() + (long) k, v.end());
+        return v[k];
+    }
+}
+
+std::vector<Candidate> findCandidates (const SampleData& sample, int maxCandidates, double* bpmOut)
+{
+    std::vector<Candidate> result;
+
+    if (bpmOut != nullptr)
+        *bpmOut = 0.0;
+
+    const double sr = sample.sampleRate;
+    const auto mono = mixToMono (sample);
+    const auto flux = spectralFlux (mono);
+    const auto lowFlux = spectralFlux (mono, 1, 8);   // bass drum and bass: below about 350 Hz
+    const auto grid = buildBeatGrid (flux, lowFlux, sr);
+
+    if (! grid.valid)
+        return result;
+
+    if (bpmOut != nullptr)
+        *bpmOut = grid.bpm;
+
+    const double duration = sample.durationSeconds();
+    const double bar = grid.barSeconds;
+
+    // 4 bars when that is a handy length (about 6-12 s), otherwise 2.
+    const int barsPerLoop = bar * 4.0 <= 12.5 ? 4 : 2;
+
+    // bar boundaries across the whole song
+    std::vector<double> starts;
+    double t = grid.firstBar;
+
+    while (t - bar >= 0.0)
+        t -= bar;
+
+    for (; t + bar <= duration; t += bar)
+        starts.push_back (t);
+
+    if ((int) starts.size() < barsPerLoop + 1)
+        return result;
+
+    // per-bar features
+    juce::dsp::FFT fft (fftOrder);
+    std::vector<float> window ((size_t) fftSize);
+
+    for (int i = 0; i < fftSize; ++i)
+        window[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * juce::MathConstants<float>::pi * (float) i / (float) (fftSize - 1));
+
+    int edges[numBands + 1];
+
+    for (int i = 0; i <= numBands; ++i)
+    {
+        edges[i] = (int) std::lround (2.0 * std::pow (256.0, (double) i / (double) numBands));
+
+        if (i > 0 && edges[i] <= edges[i - 1])
+            edges[i] = edges[i - 1] + 1;
+    }
+
+    edges[numBands] = std::min (edges[numBands], fftSize / 2);
+
+    const int numBars = (int) starts.size();
+    std::vector<BarFeature> bars ((size_t) numBars);
+    std::vector<float> frame ((size_t) fftSize * 2);
+
+    for (int b = 0; b < numBars; ++b)
+    {
+        const int64_t a = (int64_t) std::llround (starts[(size_t) b] * sr);
+        const int64_t e = std::min<int64_t> ((int64_t) mono.size(), (int64_t) std::llround ((starts[(size_t) b] + bar) * sr));
+        auto& f = bars[(size_t) b];
+
+        double energy = 0.0;
+
+        for (int64_t i = a; i < e; ++i)
+            energy += (double) mono[(size_t) i] * (double) mono[(size_t) i];
+
+        f.rms = (float) std::sqrt (energy / (double) std::max<int64_t> (1, e - a));
+
+        int frames = 0;
+
+        for (int64_t pos = a; pos + fftSize <= e; pos += fftSize)
+        {
+            std::fill (frame.begin(), frame.end(), 0.0f);
+
+            for (int i = 0; i < fftSize; ++i)
+                frame[(size_t) i] = mono[(size_t) (pos + i)] * window[(size_t) i];
+
+            fft.performFrequencyOnlyForwardTransform (frame.data());
+
+            for (int band = 0; band < numBands; ++band)
+            {
+                float sum = 0.0f;
+                const int lo = edges[band], hi = std::max (edges[band + 1], edges[band] + 1);
+
+                for (int k = lo; k < hi && k < fftSize / 2; ++k)
+                    sum += std::log1p (frame[(size_t) k] * 10.0f);
+
+                f.profile[band] += sum / (float) (hi - lo);
+            }
+
+            ++frames;
+        }
+
+        if (frames > 0)
+            for (auto& v : f.profile)
+                v /= (float) frames;
+
+        const int f0 = (int) (a / hopSize), f1 = std::min ((int) flux.size(), (int) (e / hopSize));
+        double fs = 0.0;
+
+        for (int i = f0; i < f1; ++i)
+            fs += (double) flux[(size_t) i];
+
+        f.onsets = (float) (fs / bar);
+    }
+
+    // song-wide references so scores are relative to this song
+    float mean[numBands] = {};
+    std::vector<float> rmsAll, onsetAll;
+
+    for (const auto& f : bars)
+    {
+        for (int i = 0; i < numBands; ++i)
+            mean[i] += f.profile[i] / (float) numBars;
+
+        rmsAll.push_back (f.rms);
+        onsetAll.push_back (f.onsets);
+    }
+
+    const float rmsRef = std::max (1.0e-6f, percentile (rmsAll, 0.9f));
+    const float onsetRef = std::max (1.0e-6f, percentile (onsetAll, 0.9f));
+    const float rmsMedian = percentile (rmsAll, 0.5f);
+
+    struct Scored { int firstBar; float score, groove, energy, repetition, stability; };
+    std::vector<Scored> scored;
+
+    for (int b = 0; b + barsPerLoop <= numBars; ++b)
+    {
+        float energy = 0.0f, groove = 0.0f;
+        std::vector<float> rmsWin;
+
+        for (int j = 0; j < barsPerLoop; ++j)
+        {
+            const auto& f = bars[(size_t) (b + j)];
+            energy += f.rms / rmsRef / (float) barsPerLoop;
+            groove += f.onsets / onsetRef / (float) barsPerLoop;
+            rmsWin.push_back (f.rms);
+        }
+
+        energy = std::min (1.0f, energy);
+        groove = std::min (1.0f, groove);
+
+        // does the window repeat itself? compare bars two apart, and the end with the start (the loop seam)
+        float repetition = 0.0f;
+
+        if (barsPerLoop == 4)
+        {
+            repetition = 0.35f * std::max (0.0f, cosine (bars[(size_t) b].profile, bars[(size_t) b + 2].profile, mean))
+                       + 0.35f * std::max (0.0f, cosine (bars[(size_t) b + 1].profile, bars[(size_t) b + 3].profile, mean))
+                       + 0.30f * std::max (0.0f, cosine (bars[(size_t) b + 3].profile, bars[(size_t) b].profile, mean));
+        }
+        else
+        {
+            repetition = std::max (0.0f, cosine (bars[(size_t) b].profile, bars[(size_t) b + 1].profile, mean));
+        }
+
+        double m = 0.0, v = 0.0;
+
+        for (float r : rmsWin) m += (double) r / (double) rmsWin.size();
+        for (float r : rmsWin) v += ((double) r - m) * ((double) r - m) / (double) rmsWin.size();
+
+        const float cv = m > 1.0e-9 ? (float) (std::sqrt (v) / m) : 1.0f;
+        const float stability = std::max (0.0f, 1.0f - cv * 2.0f);
+
+        float score = 0.30f * groove + 0.25f * energy + 0.30f * repetition + 0.15f * stability;
+
+        const double s = starts[(size_t) b], e = starts[(size_t) b] + bar * barsPerLoop;
+
+        if (s < 6.0 || e > duration - 6.0)
+            score *= 0.85f;   // intros and outros are rarely the good part
+
+        if (rmsAll[(size_t) b] < 0.25f * rmsMedian || energy < 0.12f)
+            score *= 0.3f;    // near silence
+
+        scored.push_back ({ b, score, groove, energy, repetition, stability });
+    }
+
+    std::sort (scored.begin(), scored.end(), [] (const Scored& a, const Scored& b) { return a.score > b.score; });
+
+    // Only offer parts that are worth hearing: not near-silence, not far behind the best one.
+    const float minScore = scored.empty() ? 0.0f : std::max (0.25f, 0.3f * scored.front().score);
+
+    for (const auto& c : scored)
+    {
+        if ((int) result.size() >= maxCandidates || c.score < minScore)
+            break;
+
+        const double s = starts[(size_t) c.firstBar];
+        const double e = s + bar * barsPerLoop;
+
+        const bool overlaps = std::any_of (result.begin(), result.end(), [&] (const Candidate& r) { return s < r.end && e > r.start; });
+
+        if (overlaps)
+            continue;
+
+        Candidate cand;
+        // land on clean spots: back up to a quiet point and a zero crossing
+        const int back = (int) (0.02 * sr), zero = (int) (0.002 * sr);
+        cand.start = (double) snapToClean (mono, (int64_t) std::llround (s * sr), back, zero) / sr;
+        cand.end   = std::min (duration, (double) snapToClean (mono, (int64_t) std::llround (e * sr), back, zero) / sr);
+        cand.score = juce::jlimit (0.0f, 1.0f, c.score);
+        cand.bars = barsPerLoop;
+
+        if (c.repetition > 0.75f) cand.tags.push_back ("Steady loop");
+        if (c.groove > 0.75f)     cand.tags.push_back ("Strong groove");
+        if (c.energy > 0.85f)     cand.tags.push_back ("Loud");
+        else if (c.energy < 0.45f && c.stability > 0.6f) cand.tags.push_back ("Mellow");
+
+        result.push_back (std::move (cand));
+    }
+
+    return result;
 }
 
 AnalysisResult analyse (const SampleData& sample, const AnalysisSettings& settings)

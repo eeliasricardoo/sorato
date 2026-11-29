@@ -41,7 +41,8 @@ public:
     uint32_t getPlayingMask() const noexcept     { return playingMask.load(); }
     float    getPlayhead() const noexcept        { return playhead.load(); }   // 0..1, or -1 when silent
 
-    PadSettings pads[numPads];
+    /** pads[0..15] are the 16 pads; pads[numPads] is a hidden preview slot used to audition a region of a song. */
+    PadSettings pads[numPads + 1];
 
 private:
     struct Voice

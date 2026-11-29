@@ -42,6 +42,7 @@ export function MainScreen({ state, meters, selected, setSelected, patchPad }: P
           <span>{formatTime(duration)}</span>
         </button>
         <div className="row">
+          {state.hasSource && <Button onClick={() => backend.backToSong()}>◀ Back to the song</Button>}
           <Button onClick={() => void backend.browse()}>Open…</Button>
         </div>
       </header>

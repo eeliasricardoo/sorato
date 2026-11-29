@@ -1,6 +1,6 @@
 import * as Juce from '@juce-framework/webview';
-import type { Meters, PadMode, SoratoState } from './types';
-import { emptyState } from './types';
+import type { Candidate, Meters, PadMode, SoratoState } from './types';
+import { PREVIEW_BIT, emptyState } from './types';
 
 /** Everything the UI can ask the plugin to do. In a plain browser (npm run dev) a small fake backend answers instead. */
 
@@ -13,6 +13,13 @@ export interface Backend {
   getState(): Promise<SoratoState>;
   browse(): Promise<void>;
   loadDemo(): Promise<void>;
+  loadDemoSong(): Promise<void>;
+  /** Loops a part of the open song so it can be heard before choosing. */
+  preview(start: number, end: number): void;
+  stopPreview(): void;
+  /** Turns a part of the open song into chops on the pads. */
+  pickRegion(start: number, end: number): void;
+  backToSong(): void;
   triggerPad(index: number, down: boolean, velocity?: number): void;
   setPad(index: number, settings: { mode?: PadMode; pitch?: number; gain?: number }): void;
   rechop(maxChops: number, sensitivity: number): void;
@@ -41,6 +48,11 @@ function juceBackend(): Backend {
   const getState = fn('getState');
   const browse = fn('browse');
   const loadDemo = fn('loadDemo');
+  const loadDemoSong = fn('loadDemoSong');
+  const preview = fn('preview');
+  const stopPreview = fn('stopPreview');
+  const pickRegion = fn('pickRegion');
+  const backToSong = fn('backToSong');
   const triggerPad = fn('triggerPad');
   const setPad = fn('setPad');
   const rechop = fn('rechop');
@@ -50,6 +62,11 @@ function juceBackend(): Backend {
     getState: async () => (await getState()) as SoratoState,
     browse: async () => void (await browse()),
     loadDemo: async () => void (await loadDemo()),
+    loadDemoSong: async () => void (await loadDemoSong()),
+    preview: (a, b) => void preview(a, b),
+    stopPreview: () => void stopPreview(),
+    pickRegion: (a, b) => void pickRegion(a, b),
+    backToSong: () => void backToSong(),
     triggerPad: (i, down, v = 1) => void triggerPad(i, down, v),
     setPad: (i, s) => void setPad(i, s),
     rechop: (n, s) => void rechop(n, s),
@@ -66,17 +83,30 @@ const emit = (name: string, payload: unknown) => mockListeners.get(name)?.forEac
 
 function mockBackend(): Backend {
   let state: SoratoState = structuredClone(emptyState);
-  const DURATION = 5.217;
-  const fakeChops = [0, 0.57, 1.04, 1.74, 2.45, 3.13, 3.76, 4.49];
+  const LOOP = 5.217;
+  const SONG = 73;
+  const loopChops = [0, 0.57, 1.04, 1.74, 2.45, 3.13, 3.76, 4.49];
   let mask = 0;
+  let source: { duration: number; peaks: number[]; candidates: Candidate[] } | null = null;
 
-  const makePeaks = () => {
+  const loopPeaks = () => {
     const out: number[] = [];
     for (let i = 0; i < 1600; i++) {
-      const t = i / 1600;
-      const beat = (t * 8) % 1;
+      const beat = (i / 1600 * 8) % 1;
       const env = Math.exp(-beat * 4) * (0.5 + 0.5 * Math.abs(Math.sin(i * 0.37)));
       out.push(-Math.min(1, env), Math.min(1, env));
+    }
+    return out;
+  };
+
+  const songPeaks = () => {
+    const out: number[] = [];
+    for (let i = 0; i < 1600; i++) {
+      const t = (i / 1600) * SONG;
+      const bar = 10.43;
+      const loud = (t > bar && t < 3 * bar) || (t > 4 * bar && t < 6.4 * bar) ? 0.8 : t > 3 * bar && t < 4 * bar ? 0.4 : 0.2;
+      const env = loud * (0.6 + 0.4 * Math.abs(Math.sin(i * 0.9)));
+      out.push(-env, env);
     }
     return out;
   };
@@ -84,36 +114,91 @@ function mockBackend(): Backend {
   const assign = () => {
     state.pads = state.pads.map((p, i) => {
       const has = i < state.chops.length;
-      return {
-        ...p,
-        assigned: has,
-        start: has ? state.chops[i] : 0,
-        end: has ? (state.chops[i + 1] ?? DURATION) : 0,
-      };
+      const dur = state.duration ?? LOOP;
+      return { ...p, assigned: has, start: has ? state.chops[i] : 0, end: has ? (state.chops[i + 1] ?? dur) : 0 };
     });
   };
 
   const push = () => emit('state', structuredClone(state));
 
+  const showChop = (name: string, duration: number, extra: Partial<SoratoState> = {}) => {
+    state = {
+      ...state,
+      busy: false,
+      loaded: true,
+      mode: 'chop',
+      name,
+      duration,
+      bpm: 92,
+      bpmConfidence: 0.9,
+      peaks: loopPeaks(),
+      chops: [...loopChops].map((c) => (c / LOOP) * duration),
+      ...extra,
+    };
+    assign();
+    push();
+  };
+
   return {
     getState: async () => structuredClone(state),
     browse: async () => {},
     loadDemo: async () => {
-      state = { ...state, busy: true };
+      source = null;
+      state = { ...state, busy: true, error: '' };
       push();
-      await new Promise((r) => setTimeout(r, 700));
+      await new Promise((r) => setTimeout(r, 500));
+      showChop('Demo loop.wav', LOOP, { isDemo: true, hasSource: false, candidates: [] });
+    },
+    loadDemoSong: async () => {
+      state = { ...state, busy: true, error: '' };
+      push();
+      await new Promise((r) => setTimeout(r, 900));
+      source = {
+        duration: SONG,
+        peaks: songPeaks(),
+        candidates: [
+          { start: 44.34, end: 54.76, score: 0.97, bars: 4, tags: ['Steady loop', 'Strong groove', 'Loud'] },
+          { start: 18.24, end: 28.68, score: 0.85, bars: 4, tags: ['Steady loop', 'Loud'] },
+          { start: 31.29, end: 41.74, score: 0.66, bars: 4, tags: ['Steady loop', 'Mellow'] },
+          { start: 54.76, end: 65.19, score: 0.52, bars: 4, tags: [] },
+        ],
+      };
       state = {
         ...state,
         busy: false,
         loaded: true,
-        name: 'Demo loop.wav',
+        mode: 'dig',
+        name: 'Demo song.wav',
         isDemo: true,
-        duration: DURATION,
+        duration: SONG,
         bpm: 92,
-        bpmConfidence: 0.8,
-        peaks: makePeaks(),
-        chops: [...fakeChops],
+        peaks: source.peaks,
+        chops: [],
+        hasSource: true,
+        sourceName: 'Demo song.wav',
+        sourceDuration: SONG,
+        candidates: source.candidates,
       };
+      assign();
+      push();
+    },
+    preview: (a, b) => {
+      mask |= PREVIEW_BIT;
+      emit('meters', { mask, playhead: (a + (b - a) * 0.3) / (state.duration ?? SONG) } satisfies Meters);
+    },
+    stopPreview: () => {
+      mask &= ~PREVIEW_BIT;
+      emit('meters', { mask, playhead: -1 } satisfies Meters);
+    },
+    pickRegion: (a, b) => {
+      mask &= ~PREVIEW_BIT;
+      emit('meters', { mask, playhead: -1 } satisfies Meters);
+      const m = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+      showChop(`Demo song [${m(a)}-${m(b)}]`, b - a, { hasSource: true, regionStart: a, regionEnd: b, sourceName: 'Demo song.wav', candidates: source?.candidates ?? [] });
+    },
+    backToSong: () => {
+      if (!source) return;
+      state = { ...state, mode: 'dig', name: 'Demo song.wav', duration: source.duration, peaks: source.peaks, chops: [], candidates: source.candidates };
       assign();
       push();
     },
@@ -125,7 +210,7 @@ function mockBackend(): Backend {
       state.pads[i] = { ...state.pads[i], ...s } as SoratoState['pads'][number];
     },
     rechop: (n) => {
-      state.chops = fakeChops.slice(0, Math.max(1, Math.min(16, n)));
+      state.chops = loopChops.slice(0, Math.max(1, Math.min(16, n))).map((c) => (c / LOOP) * (state.duration ?? LOOP));
       assign();
       push();
     },

@@ -17,8 +17,19 @@ namespace sorato
 struct JobResult
 {
     uint64_t generation = 0;
-    SampleData::Ptr data;
-    AnalysisResult analysis;
+
+    SampleData::Ptr data;            // the sound the pads work on (a whole short sound, or a part of a song)
+    AnalysisResult analysis;         // peaks / chops / tempo of `data`
+
+    // Long songs: the whole file, its overview and the parts Sorato suggests.
+    bool keepSource = false;         // true: leave the existing song and suggestions untouched
+    SampleData::Ptr source;
+    std::vector<float> sourcePeaks;
+    std::vector<Candidate> candidates;
+    double sourceBpm = 0.0;
+    bool digMode = false;            // true: show the song and its suggested parts, no chops yet
+    double regionStart = 0.0, regionEnd = 0.0;
+
     juce::String error;
 };
 
@@ -58,7 +69,17 @@ public:
 
     //==============================================================================  used by the UI (message thread)
     void loadFile (const juce::File& file);
-    void loadDemo();
+    void loadDemoLoop();
+    void loadDemoSong();
+
+    /** Takes the part [start, end] (seconds) of the song and turns it into chops on the pads. */
+    void pickRegion (double startSeconds, double endSeconds);
+    void backToSong();
+
+    /** Loops a part of the song so you can hear it before choosing. */
+    void previewRegion (double startSeconds, double endSeconds);
+    void stopPreview();
+
     void rechop (int maxChops, float sensitivity);
     void setChopStarts (std::vector<double> secondsFromStart);
     void setPad (int index, const juce::var& settings);
@@ -77,17 +98,23 @@ private:
     void applyPadSettingsFrom (const juce::ValueTree& padsTree);
     void restoreFromState (const juce::ValueTree& tree);
     uint64_t nextGeneration() noexcept;
+    void submitDemoOrFile (int kind, const juce::File& file, bool useRestore, std::vector<double> restoreChops, bool hasRegion, double rs, double re);
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     Sampler sampler;
     std::atomic<float>* gainParam = nullptr;
 
-    // Message-thread state describing the loaded sound.
-    SampleData::Ptr sample;
-    std::vector<float> peaks;
+    // Message-thread state describing what is loaded.
+    SampleData::Ptr sample;            // what the sampler plays now
+    SampleData::Ptr source;            // the whole song, when `sample` is a part of it (or while digging)
+    std::vector<float> peaks;          // overview of `sample`
+    std::vector<float> sourcePeaks;    // overview of `source`
+    std::vector<Candidate> candidates;
     std::vector<double> chopStarts;
-    double bpm = 0.0, bpmConfidence = 0.0;
+    double bpm = 0.0, bpmConfidence = 0.0, sourceBpm = 0.0;
+    bool digMode = false;
+    double regionStart = 0.0, regionEnd = 0.0;
     bool busy = false;
     bool missingFile = false;
     juce::String lastError;

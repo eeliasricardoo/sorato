@@ -21,6 +21,18 @@ struct AnalysisResult
     double bpmConfidence = 0.0;  // 0..1
 };
 
+/** A good place in a long song to take a sample from: a bar-aligned loop of 2 or 4 bars. */
+struct Candidate
+{
+    double start = 0.0, end = 0.0;   // seconds
+    float  score = 0.0f;             // 0..1, higher = better
+    int    bars  = 4;
+    std::vector<juce::String> tags;  // e.g. "Steady loop", "Strong groove"
+};
+
+/** Songs longer than this are treated as "digging" material: Sorato proposes parts instead of chopping it all. */
+constexpr double songThresholdSeconds = 20.0;
+
 /** Number of columns the waveform overview is reduced to. */
 constexpr int numPeakColumns = 1600;
 
@@ -31,5 +43,8 @@ AnalysisResult analyse (const SampleData& sample, const AnalysisSettings& settin
 std::vector<double> findChops (const SampleData& sample, const AnalysisSettings& settings, double* bpmOut = nullptr, double* bpmConfidenceOut = nullptr);
 
 std::vector<float> computePeaks (const SampleData& sample, int columns);
+
+/** Finds the best bar-aligned loops in a song (steady tempo assumed). Heavy: background thread. */
+std::vector<Candidate> findCandidates (const SampleData& sample, int maxCandidates, double* bpmOut = nullptr);
 
 } // namespace sorato

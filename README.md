@@ -5,7 +5,7 @@ and you play the chops on 16 pads, with the mouse, the computer keyboard, or the
 
 Personal study project. Built with C++20, JUCE 9 and a React interface shown in the plugin's web view.
 
-**Status: phase 0-2.** Open a file (or the built-in demo loop), automatic chops, 16 pads (Hit / Hold / Loop,
+**Status: phase 0-3.** Open an old song and Sorato suggests its best 2- or 4-bar loops (ranked, with a preview on loop); choose one and it is chopped automatically onto 16 pads (Hit / Hold / Loop,
 pitch, volume), drag chop lines, save with the FL project. Not built yet: stem separation, loop builder, export.
 See `reports/` and `docs/PLANO-TECNICO.md` for the plan.
 
@@ -66,3 +66,19 @@ reports/      research on competitors, stem separation, DSP, FL Studio quirks
 
 `Sampler::process` never allocates, locks or waits. The UI talks to it through a lock-free queue (`postTrigger`) and atomics;
 new sounds are swapped in as a raw pointer and the old one is freed on the message thread a few seconds later.
+
+## Digging in a song
+
+Open a song longer than 20 seconds and Sorato does not chop it all. It finds the tempo, lines a bar grid up with the
+beat, and ranks bar-aligned loops by groove, volume, how steadily they repeat and how clean the loop seam is.
+Click a numbered part to hear it on loop (or drag on the waveform for your own), nudge it by one beat if the "one" is
+somewhere else, then **Chop this part**. *Back to the song* returns to the suggestions. Saved with the FL project
+(the song's path plus the chosen time range). Assumes a steady tempo; live bands that drift get less accurate parts.
+
+## Tests
+
+```sh
+cmake -B build -DSORATO_BUILD_TESTS=ON && cmake --build build --target SoratoTests SoratoFlowTests
+build/SoratoTests_artefacts/Release/SoratoTests          # engine: chops, tempo, song suggestions, pads, modes
+build/SoratoFlowTests_artefacts/Release/SoratoFlowTests  # whole flow through the real processor, incl. save/restore
+```

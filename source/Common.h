@@ -29,6 +29,7 @@ struct SampleData : public juce::ReferenceCountedObject
     juce::String name;
     juce::String path;
     bool isDemo = false;
+    juce::String demoKind;   // "loop" or "song" for the built-in demos, empty otherwise
 
     int64_t numSamples() const noexcept     { return (int64_t) audio.getNumSamples(); }
     double durationSeconds() const noexcept { return sampleRate > 0.0 ? (double) numSamples() / sampleRate : 0.0; }

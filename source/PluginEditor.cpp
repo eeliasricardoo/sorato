@@ -92,7 +92,36 @@ SoratoEditor::SoratoEditor (SoratoProcessor& p)
                })
                .withNativeFunction ("loadDemo", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion done)
                {
-                   processor.loadDemo();
+                   processor.loadDemoLoop();
+                   done (true);
+               })
+               .withNativeFunction ("loadDemoSong", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   processor.loadDemoSong();
+                   done (true);
+               })
+               .withNativeFunction ("preview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   if (args.size() >= 2)
+                       processor.previewRegion ((double) args[0], (double) args[1]);
+
+                   done (true);
+               })
+               .withNativeFunction ("stopPreview", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   processor.stopPreview();
+                   done (true);
+               })
+               .withNativeFunction ("pickRegion", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   if (args.size() >= 2)
+                       processor.pickRegion ((double) args[0], (double) args[1]);
+
+                   done (true);
+               })
+               .withNativeFunction ("backToSong", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   processor.backToSong();
                    done (true);
                })
                .withNativeFunction ("triggerPad", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)

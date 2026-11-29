@@ -21,18 +21,21 @@ export function StartScreen({ state }: { state: SoratoState }) {
               <path d="M8 11V3M5 6l3-3 3 3M3 13h10" />
             </svg>
           </div>
-          <h1>{state.busy ? 'Reading your sound…' : 'Open a sound'}</h1>
+          <h1>{state.busy ? 'Listening to your song…' : 'Open a song or a sound'}</h1>
           <p>
             {state.busy
-              ? 'Finding the tempo and the best places to chop. This takes a few seconds.'
-              : 'WAV, MP3, FLAC, AIFF or OGG. Everything stays on this computer.'}
+              ? 'Finding the tempo and the best parts to sample. A full song takes about ten seconds.'
+              : 'Drop in an old record and Sorato finds the best parts to sample. WAV, MP3, FLAC, AIFF or OGG. Everything stays on this computer.'}
           </p>
           {!state.busy && (
             <div className="row">
               <Button kind="primary" onClick={() => void backend.browse()}>
                 Browse files
               </Button>
-              <Button onClick={() => void backend.loadDemo()}>Try the demo loop</Button>
+              <Button onClick={() => void backend.loadDemoSong()}>Try a demo song</Button>
+              <Button kind="ghost" onClick={() => void backend.loadDemo()}>
+                Try a demo loop
+              </Button>
             </div>
           )}
         </div>

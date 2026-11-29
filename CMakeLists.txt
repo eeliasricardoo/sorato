@@ -144,6 +144,26 @@ if(SORATO_BUILD_TESTS)
     target_link_libraries(SoratoTests
         PRIVATE juce::juce_audio_formats juce::juce_audio_basics juce::juce_dsp juce::juce_core
         PUBLIC  juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+    # The whole song flow through the real processor, with its background worker and message loop.
+    juce_add_console_app(SoratoFlowTests PRODUCT_NAME "SoratoFlowTests")
+    target_sources(SoratoFlowTests PRIVATE
+        tests/flow.cpp
+        source/PluginProcessor.cpp
+        source/PluginEditor.cpp
+        source/Sampler.cpp
+        source/Analysis.cpp
+        source/SampleLoader.cpp)
+    target_include_directories(SoratoFlowTests PRIVATE source)
+    target_compile_definitions(SoratoFlowTests PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_STRICT_REFCOUNTEDPOINTER=1 SORATO_VERSION_STRING="${PROJECT_VERSION}")
+    target_link_libraries(SoratoFlowTests PRIVATE SoratoUI juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp juce::juce_gui_extra
+        PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+    if(WIN32)
+        target_compile_definitions(SoratoFlowTests PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1)
+        target_link_libraries(SoratoFlowTests PRIVATE juce::juce_webview2)
+    else()
+        target_compile_definitions(SoratoFlowTests PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0)
+    endif()
 endif()
 
 target_link_libraries(Sorato

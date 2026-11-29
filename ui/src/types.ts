@@ -10,9 +10,20 @@ export interface PadState {
   gain: number; // linear 0..1.5
 }
 
+/** A part of a song that Sorato suggests sampling. */
+export interface Candidate {
+  start: number; // seconds
+  end: number;
+  score: number; // 0..1
+  bars: number;
+  tags: string[];
+}
+
 export interface SoratoState {
   version: string;
   loaded: boolean;
+  /** "dig": a whole song is open and Sorato suggests parts. "chop": a sound is open and chopped onto the pads. */
+  mode: 'dig' | 'chop';
   busy: boolean;
   error: string;
   missingFile: boolean;
@@ -25,21 +36,33 @@ export interface SoratoState {
   peaks?: number[]; // [min0, max0, min1, max1, ...]
   chops: number[]; // start of each chop, seconds
   pads: PadState[];
+  // when the sound being chopped is a part of a longer song
+  hasSource: boolean;
+  sourceName?: string;
+  sourceDuration?: number;
+  regionStart?: number;
+  regionEnd?: number;
+  candidates: Candidate[];
 }
 
 export interface Meters {
-  mask: number; // bit i set = pad i is sounding
+  mask: number; // bit i set = pad i is sounding; bit 16 = the song preview
   playhead: number; // 0..1, or -1 when silent
 }
+
+export const PREVIEW_BIT = 1 << 16;
 
 export const emptyState: SoratoState = {
   version: '',
   loaded: false,
+  mode: 'chop',
   busy: false,
   error: '',
   missingFile: false,
   missingPath: '',
   chops: [],
+  hasSource: false,
+  candidates: [],
   pads: Array.from({ length: 16 }, (_, index) => ({
     index,
     assigned: false,

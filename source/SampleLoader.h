@@ -13,4 +13,11 @@ SampleData::Ptr loadSampleFile (const juce::File& file, juce::String& error);
 /** A synthesised two-bar drum loop at 92 BPM, so there is always something to try. */
 SampleData::Ptr makeDemoLoop();
 
+/** A synthesised ~70 s "song" at 92 BPM: sparse intro, two different loops, a break, an outro.
+    Used to try the "find the best parts" flow without a file. */
+SampleData::Ptr makeDemoSong();
+
+/** Copies the part between two times into a new sample (keeps the path, so it can be reloaded). */
+SampleData::Ptr trimSample (const SampleData& source, double startSeconds, double endSeconds);
+
 } // namespace sorato

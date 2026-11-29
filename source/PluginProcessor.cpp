@@ -17,14 +17,16 @@ class AnalysisWorker : public juce::Thread
 public:
     struct Job
     {
-        enum class Kind { file, demo, rechop };
+        enum class Kind { file, demoLoop, demoSong, rechop, region };
 
-        Kind kind = Kind::demo;
+        Kind kind = Kind::demoLoop;
         juce::File file;
-        SampleData::Ptr existing;        // for rechop
+        SampleData::Ptr existing;        // rechop: the working sound; region: the whole song
         AnalysisSettings settings;
         bool useRestore = false;         // keep these chops instead of detecting new ones
         std::vector<double> restoreChops;
+        bool hasRegion = false;          // after loading a long song, go straight to this part of it
+        double regionStart = 0.0, regionEnd = 0.0;
         uint64_t generation = 0;
     };
 
@@ -90,26 +92,88 @@ public:
     }
 
 private:
+    static void analyseWorkingSound (JobResult& r, const Job& job)
+    {
+        r.analysis = analyse (*r.data, job.settings);
+
+        if (job.useRestore && ! job.restoreChops.empty())
+            r.analysis.chops = job.restoreChops;
+    }
+
     JobResult process (const Job& job)
     {
         JobResult r;
         r.generation = job.generation;
 
-        if (job.kind == Job::Kind::file)
-            r.data = loadSampleFile (job.file, r.error);
-        else if (job.kind == Job::Kind::demo)
-            r.data = makeDemoLoop();
-        else
+        if (job.kind == Job::Kind::rechop)
+        {
+            r.keepSource = true;
             r.data = job.existing;
 
-        if (r.data == nullptr)
+            if (r.data != nullptr)
+                analyseWorkingSound (r, job);
+
+            return r;
+        }
+
+        if (job.kind == Job::Kind::region)
+        {
+            r.keepSource = true;
+            r.regionStart = job.regionStart;
+            r.regionEnd = job.regionEnd;
+
+            if (job.existing != nullptr)
+                r.data = trimSample (*job.existing, job.regionStart, job.regionEnd);
+
+            if (r.data == nullptr)
+                r.error = "That part is too short to sample.";
+            else
+                analyseWorkingSound (r, job);
+
+            return r;
+        }
+
+        SampleData::Ptr full;
+
+        if (job.kind == Job::Kind::file)
+            full = loadSampleFile (job.file, r.error);
+        else if (job.kind == Job::Kind::demoSong)
+            full = makeDemoSong();
+        else
+            full = makeDemoLoop();
+
+        if (full == nullptr)
             return r;
 
-        r.analysis = analyse (*r.data, job.settings);
+        if (full->durationSeconds() <= songThresholdSeconds)
+        {
+            r.data = full;
+            analyseWorkingSound (r, job);
+            return r;
+        }
 
-        if (job.useRestore && ! job.restoreChops.empty())
-            r.analysis.chops = job.restoreChops;
+        // A whole song: overview + suggested parts. Chops only come once a part is chosen.
+        r.source = full;
+        r.sourcePeaks = computePeaks (*full, numPeakColumns);
+        r.candidates = findCandidates (*full, 8, &r.sourceBpm);
 
+        if (job.hasRegion)
+        {
+            r.regionStart = job.regionStart;
+            r.regionEnd = job.regionEnd;
+            r.data = trimSample (*full, job.regionStart, job.regionEnd);
+
+            if (r.data != nullptr)
+            {
+                analyseWorkingSound (r, job);
+                return r;
+            }
+        }
+
+        r.data = full;
+        r.digMode = true;
+        r.analysis.peaks = r.sourcePeaks;
+        r.analysis.bpm = r.sourceBpm;
         return r;
     }
 
@@ -182,12 +246,45 @@ uint64_t SoratoProcessor::nextGeneration() noexcept
     return ++generation;
 }
 
-void SoratoProcessor::loadFile (const juce::File& file)
+void SoratoProcessor::submitDemoOrFile (int kind, const juce::File& file, bool useRestore, std::vector<double> restoreChops, bool hasRegion, double rs, double re)
 {
     AnalysisWorker::Job job;
-    job.kind = AnalysisWorker::Job::Kind::file;
+    job.kind = kind == 0 ? AnalysisWorker::Job::Kind::file
+             : kind == 1 ? AnalysisWorker::Job::Kind::demoLoop
+                         : AnalysisWorker::Job::Kind::demoSong;
     job.file = file;
     job.settings = lastSettings;
+    job.useRestore = useRestore;
+    job.restoreChops = std::move (restoreChops);
+    job.hasRegion = hasRegion;
+    job.regionStart = rs;
+    job.regionEnd = re;
+    job.generation = nextGeneration();
+
+    stopPreview();
+    busy = true;
+    lastError = {};
+    worker->submit (std::move (job));
+    sendChangeMessage();
+}
+
+void SoratoProcessor::loadFile (const juce::File& file)      { submitDemoOrFile (0, file, false, {}, false, 0.0, 0.0); }
+void SoratoProcessor::loadDemoLoop()                         { submitDemoOrFile (1, {}, false, {}, false, 0.0, 0.0); }
+void SoratoProcessor::loadDemoSong()                         { submitDemoOrFile (2, {}, false, {}, false, 0.0, 0.0); }
+
+void SoratoProcessor::pickRegion (double startSeconds, double endSeconds)
+{
+    if (source == nullptr || endSeconds - startSeconds < 0.3)
+        return;
+
+    stopPreview();
+
+    AnalysisWorker::Job job;
+    job.kind = AnalysisWorker::Job::Kind::region;
+    job.existing = source;
+    job.settings = lastSettings;
+    job.regionStart = juce::jlimit (0.0, source->durationSeconds(), startSeconds);
+    job.regionEnd = juce::jlimit (0.0, source->durationSeconds(), endSeconds);
     job.generation = nextGeneration();
 
     busy = true;
@@ -196,22 +293,52 @@ void SoratoProcessor::loadFile (const juce::File& file)
     sendChangeMessage();
 }
 
-void SoratoProcessor::loadDemo()
+void SoratoProcessor::backToSong()
 {
-    AnalysisWorker::Job job;
-    job.kind = AnalysisWorker::Job::Kind::demo;
-    job.settings = lastSettings;
-    job.generation = nextGeneration();
+    if (source == nullptr)
+        return;
 
-    busy = true;
-    lastError = {};
-    worker->submit (std::move (job));
+    stopPreview();
+    nextGeneration();   // drop any job still in flight
+
+    digMode = true;
+    busy = false;
+    sample = source;
+    peaks = sourcePeaks;
+    chopStarts.clear();
+    bpm = sourceBpm;
+    sampler.setSample (sample);
+    assignPads();
     sendChangeMessage();
+}
+
+void SoratoProcessor::previewRegion (double startSeconds, double endSeconds)
+{
+    if (sample == nullptr)
+        return;
+
+    const double sr = sample->sampleRate;
+    const int64_t total = sample->numSamples();
+    auto& p = sampler.pads[numPads];
+
+    p.start.store (juce::jlimit<int64_t> (0, total, (int64_t) std::llround (startSeconds * sr)));
+    p.end.store (juce::jlimit<int64_t> (0, total, (int64_t) std::llround (endSeconds * sr)));
+    p.mode.store ((int) PadMode::loop);
+    p.gain.store (1.0f);
+    p.pitch.store (0.0f);
+    p.assigned.store (true);
+
+    sampler.postTrigger (numPads, true, 1.0f);
+}
+
+void SoratoProcessor::stopPreview()
+{
+    sampler.postTrigger (numPads, false, 0.0f);
 }
 
 void SoratoProcessor::rechop (int maxChops, float sensitivity)
 {
-    if (sample == nullptr)
+    if (sample == nullptr || digMode)
         return;
 
     lastSettings.maxChops = juce::jlimit (1, numPads, maxChops);
@@ -245,7 +372,19 @@ void SoratoProcessor::applyResult (JobResult&& r)
     lastError = {};
     missingFile = false;
     missingPath = {};
+
+    if (! r.keepSource)
+    {
+        source = r.source;
+        sourcePeaks = std::move (r.sourcePeaks);
+        candidates = std::move (r.candidates);
+        sourceBpm = r.sourceBpm;
+    }
+
     sample = r.data;
+    digMode = r.digMode;
+    regionStart = r.regionStart;
+    regionEnd = r.regionEnd;
     sampler.setSample (sample);
 
     peaks = std::move (r.analysis.peaks);
@@ -285,7 +424,7 @@ void SoratoProcessor::assignPads()
 
 void SoratoProcessor::setChopStarts (std::vector<double> starts)
 {
-    if (sample == nullptr)
+    if (sample == nullptr || digMode)
         return;
 
     const double duration = sample->durationSeconds();
@@ -330,6 +469,9 @@ void SoratoProcessor::setPad (int index, const juce::var& settings)
 
 void SoratoProcessor::triggerPad (int index, bool down, float velocity)
 {
+    if (index < 0 || index >= numPads)
+        return;
+
     sampler.postTrigger (index, down, velocity);
 }
 
@@ -342,10 +484,20 @@ juce::var SoratoProcessor::buildStateVar() const
 
     o->setProperty ("version", juce::String (SORATO_VERSION_STRING));
     o->setProperty ("loaded", sample != nullptr);
+    o->setProperty ("mode", digMode ? "dig" : "chop");
     o->setProperty ("busy", busy);
     o->setProperty ("error", lastError);
     o->setProperty ("missingFile", missingFile);
     o->setProperty ("missingPath", missingPath);
+    o->setProperty ("hasSource", source != nullptr);
+
+    if (source != nullptr)
+    {
+        o->setProperty ("sourceName", source->name);
+        o->setProperty ("sourceDuration", source->durationSeconds());
+        o->setProperty ("regionStart", regionStart);
+        o->setProperty ("regionEnd", regionEnd);
+    }
 
     if (sample != nullptr)
     {
@@ -363,6 +515,27 @@ juce::var SoratoProcessor::buildStateVar() const
 
         o->setProperty ("peaks", pk);
     }
+
+    juce::Array<juce::var> cands;
+
+    for (const auto& c : candidates)
+    {
+        auto* co = new juce::DynamicObject();
+        co->setProperty ("start", std::round (c.start * 1000.0) / 1000.0);
+        co->setProperty ("end", std::round (c.end * 1000.0) / 1000.0);
+        co->setProperty ("score", std::round ((double) c.score * 100.0) / 100.0);
+        co->setProperty ("bars", c.bars);
+
+        juce::Array<juce::var> tags;
+
+        for (const auto& t : c.tags)
+            tags.add (t);
+
+        co->setProperty ("tags", tags);
+        cands.add (juce::var (co));
+    }
+
+    o->setProperty ("candidates", cands);
 
     juce::Array<juce::var> chops;
 
@@ -397,16 +570,25 @@ juce::var SoratoProcessor::buildStateVar() const
 void SoratoProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::ValueTree tree ("SoratoState");
-    tree.setProperty ("version", 1, nullptr);
+    tree.setProperty ("version", 2, nullptr);
 
-    if (sample != nullptr)
+    // When a part of a song is chopped, the song is what must be reloaded; the part is stored as a time range.
+    const SampleData* base = source != nullptr ? source.get() : sample.get();
+
+    if (base != nullptr)
     {
-        tree.setProperty ("samplePath", sample->path, nullptr);
-        tree.setProperty ("demo", sample->isDemo, nullptr);
+        tree.setProperty ("samplePath", base->path, nullptr);
+        tree.setProperty ("demo", base->demoKind, nullptr);
     }
     else if (missingPath.isNotEmpty())
     {
         tree.setProperty ("samplePath", missingPath, nullptr);
+    }
+
+    if (source != nullptr && ! digMode)
+    {
+        tree.setProperty ("regionStart", regionStart, nullptr);
+        tree.setProperty ("regionEnd", regionEnd, nullptr);
     }
 
     juce::StringArray chopStrings;
@@ -480,19 +662,19 @@ void SoratoProcessor::restoreFromState (const juce::ValueTree& tree)
         if (s.isNotEmpty())
             restored.push_back (s.getDoubleValue());
 
-    const bool isDemo = (bool) tree.getProperty ("demo", false);
+    const juce::String demo = tree["demo"].toString();   // "", "loop", "song" ("1"/"true" from version 1 = loop)
     const juce::String path = tree["samplePath"].toString();
+    const bool hasRegion = tree.hasProperty ("regionStart") && tree.hasProperty ("regionEnd");
+    const double rs = (double) tree.getProperty ("regionStart", 0.0);
+    const double re = (double) tree.getProperty ("regionEnd", 0.0);
 
-    if (isDemo)
+    if (demo == "song")
     {
-        AnalysisWorker::Job job;
-        job.kind = AnalysisWorker::Job::Kind::demo;
-        job.settings = lastSettings;
-        job.useRestore = ! restored.empty();
-        job.restoreChops = restored;
-        job.generation = nextGeneration();
-        busy = true;
-        worker->submit (std::move (job));
+        submitDemoOrFile (2, {}, ! restored.empty() && hasRegion, restored, hasRegion, rs, re);
+    }
+    else if (demo.isNotEmpty() && demo != "0" && demo != "false")
+    {
+        submitDemoOrFile (1, {}, ! restored.empty(), restored, false, 0.0, 0.0);
     }
     else if (path.isNotEmpty())
     {
@@ -500,15 +682,8 @@ void SoratoProcessor::restoreFromState (const juce::ValueTree& tree)
 
         if (file.existsAsFile())
         {
-            AnalysisWorker::Job job;
-            job.kind = AnalysisWorker::Job::Kind::file;
-            job.file = file;
-            job.settings = lastSettings;
-            job.useRestore = ! restored.empty();
-            job.restoreChops = restored;
-            job.generation = nextGeneration();
-            busy = true;
-            worker->submit (std::move (job));
+            // chops only apply when the sound being chopped is the short file itself or the saved part of a song
+            submitDemoOrFile (0, file, ! restored.empty(), restored, hasRegion, rs, re);
         }
         else
         {
@@ -516,10 +691,9 @@ void SoratoProcessor::restoreFromState (const juce::ValueTree& tree)
             missingFile = true;
             missingPath = path;
             chopStarts = restored;
+            sendChangeMessage();
         }
     }
-
-    sendChangeMessage();
 }
 
 } // namespace sorato

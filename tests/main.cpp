@@ -64,6 +64,63 @@ int main()
     const auto few = findChops (*demo, settings);
     CHECK (few.size() <= 3, "asked for 3, got %d", (int) few.size());
 
+    // ---- digging: best parts of a song -------------------------------------------------------------
+    {
+        auto song = makeDemoSong();
+        CHECK (song != nullptr && song->durationSeconds() > songThresholdSeconds, "demo song should count as a long song");
+
+        double songBpm = 0.0;
+        const auto cands = findCandidates (*song, 8, &songBpm);
+        const double bar = 4.0 * 60.0 / 92.0;
+
+        std::printf ("song bpm %.2f, %d candidates:\n", songBpm, (int) cands.size());
+        for (const auto& c : cands)
+        {
+            std::printf ("  %.2f - %.2f  (%d bars)  score %.2f  tags:", c.start, c.end, c.bars, c.score);
+            for (const auto& t : c.tags) std::printf (" [%s]", t.toRawUTF8());
+            std::printf ("\n");
+        }
+
+        CHECK (std::abs (songBpm - 92.0) < 3.0, "song bpm %.2f", songBpm);
+        CHECK (cands.size() >= 2, "found %d candidates", (int) cands.size());
+
+        // sections with a real beat: bars 4-11 (10.4-31.3 s) and bars 16-23 (41.7-62.6 s)
+        auto inLoop = [&] (const Candidate& c)
+        {
+            const double mid = 0.5 * (c.start + c.end);
+            return (mid > 4 * bar && mid < 12 * bar) || (mid > 16 * bar && mid < 24 * bar);
+        };
+
+        bool allWorthHearing = true, allInLoops = true, aligned = true, lengthOk = true, disjoint = true;
+
+        for (size_t i = 0; i < cands.size(); ++i)
+        {
+            if (i < 2) allInLoops = allInLoops && inLoop (cands[i]);   // the two best parts must be real loops
+            allWorthHearing = allWorthHearing && cands[i].score >= 0.25f;
+            const double k = cands[i].start / (bar / 4.0);   // on the beat grid at least; which beat is "one" is a best guess
+            aligned = aligned && std::abs (k - std::round (k)) * (bar / 4.0) < 0.15;
+            lengthOk = lengthOk && cands[i].end - cands[i].start > 5.0 && cands[i].end - cands[i].start < 13.0;
+
+            for (size_t j = i + 1; j < cands.size(); ++j)
+                disjoint = disjoint && (cands[i].end <= cands[j].start + 1.0e-6 || cands[j].end <= cands[i].start + 1.0e-6);
+        }
+
+        CHECK (allInLoops, "one of the two best parts sits in the intro, the break or the outro");
+        CHECK (allWorthHearing, "a weak part was suggested");
+        CHECK (aligned, "suggested parts should start on a beat");
+        CHECK (lengthOk, "suggested parts should be 5-13 s");
+        CHECK (disjoint, "suggested parts overlap");
+        CHECK (! cands.empty() && cands.front().score > 0.4f, "best score %.2f", cands.empty() ? 0.0f : cands.front().score);
+
+        if (! cands.empty())
+        {
+            auto part = trimSample (*song, cands.front().start, cands.front().end);
+            CHECK (part != nullptr && std::abs (part->durationSeconds() - (cands.front().end - cands.front().start)) < 0.01, "trim length");
+            const auto chopped = analyse (*part, AnalysisSettings());
+            CHECK (chopped.chops.size() >= 3, "a chosen part should chop into several pads, got %d", (int) chopped.chops.size());
+        }
+    }
+
     // ---- sampler: notes, pads, modes ----------------------------------------------------------
     Sampler sampler;
     sampler.prepare (48000.0);   // host rate differs from the sample's 44.1 kHz on purpose
@@ -137,6 +194,23 @@ int main()
     sampler.postTrigger (0, true, 1.0f);
     sampler.process (out, midi);
     CHECK (peakOf (out) > 0.0f, "UI trigger produced no audio");
+
+    // the hidden preview slot loops a region and is not reachable from MIDI
+    sampler.pads[numPads].start.store (0);
+    sampler.pads[numPads].end.store (44100);
+    sampler.pads[numPads].mode.store ((int) PadMode::loop);
+    sampler.pads[numPads].assigned.store (true);
+    sampler.postTrigger (numPads, true, 1.0f);
+    for (int block = 0; block < 600; ++block) sampler.process (out, midi);
+    CHECK ((sampler.getPlayingMask() & (1u << numPads)) != 0, "preview should keep looping");
+    sampler.postTrigger (numPads, false, 0.0f);
+    for (int block = 0; block < 10; ++block) sampler.process (out, midi);
+    CHECK (sampler.getPlayingMask() == 0, "preview should stop");
+
+    juce::MidiBuffer m3;
+    m3.addEvent (juce::MidiMessage::noteOn (1, firstPadNote + numPads, (juce::uint8) 100), 0);   // note 52 must not hit the preview slot
+    sampler.process (out, m3);
+    CHECK (sampler.getPlayingMask() == 0, "note above the pads must be ignored");
 
     // unassigned pad and out-of-range notes are ignored
     juce::MidiBuffer m2;

@@ -5,6 +5,16 @@
 namespace sorato
 {
 
+namespace
+{
+    // MIDI notes 36-51 play the 16 pads. The hidden preview slot is never reachable from MIDI.
+    inline int padFromNote (int note) noexcept
+    {
+        const int p = note - firstPadNote;
+        return p >= 0 && p < numPads ? p : -1;
+    }
+}
+
 Sampler::Sampler() = default;
 
 void Sampler::prepare (double sampleRate)
@@ -40,7 +50,7 @@ void Sampler::collectGarbage()
 
 void Sampler::postTrigger (int pad, bool down, float velocity)
 {
-    if (pad < 0 || pad >= numPads)
+    if (pad < 0 || pad > numPads)
         return;
 
     const auto scope = fifo.write (1);
@@ -91,7 +101,7 @@ void Sampler::releasePad (int pad)
 
 void Sampler::handleTrigger (int pad, bool down, float velocity)
 {
-    if (pad < 0 || pad >= numPads || current == nullptr)
+    if (pad < 0 || pad > numPads || current == nullptr)
         return;
 
     auto& p = pads[pad];
@@ -253,9 +263,9 @@ void Sampler::process (juce::AudioBuffer<float>& out, juce::MidiBuffer& midi)
         }
 
         if (msg.isNoteOn())
-            handleTrigger (msg.getNoteNumber() - firstPadNote, true, msg.getFloatVelocity());
+            handleTrigger (padFromNote (msg.getNoteNumber()), true, msg.getFloatVelocity());
         else if (msg.isNoteOff())
-            handleTrigger (msg.getNoteNumber() - firstPadNote, false, 0.0f);
+            handleTrigger (padFromNote (msg.getNoteNumber()), false, 0.0f);
         else if (msg.isAllNotesOff() || msg.isAllSoundOff())
             for (int p = 0; p < numPads; ++p)
                 releasePad (p);
