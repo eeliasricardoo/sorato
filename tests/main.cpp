@@ -5,6 +5,7 @@
 #include "Sampler.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 
 #include <cmath>
@@ -35,8 +36,45 @@ static bool hasNaN (const juce::AudioBuffer<float>& b)
     return false;
 }
 
-int main()
+int main (int argc, char** argv)
 {
+    if (argc > 1)   // diagnose one file:  SoratoTests path\to\song.mp3
+    {
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (juce::File (juce::String::fromUTF8 (argv[1]))));
+            std::printf ("reader: %s\n", r != nullptr ? r->getFormatName().toRawUTF8() : "none");
+
+            if (r != nullptr)
+            {
+                std::printf ("  channels %u  rate %.0f  length %lld samples (%.1f s)  bits %u\n", r->numChannels, r->sampleRate, (long long) r->lengthInSamples, (double) r->lengthInSamples / r->sampleRate, r->bitsPerSample);
+                juce::AudioBuffer<float> b (2, 44100);
+
+                for (juce::int64 pos : { (juce::int64) 0, (juce::int64) 44100, r->lengthInSamples / 2, r->lengthInSamples - 44100 })
+                    std::printf ("  read 1 s at %lld: %s\n", (long long) pos, r->read (&b, 0, 44100, pos, true, true) ? "ok" : "FAILED");
+            }
+        }
+
+        juce::String error;
+        const auto song = loadSampleFile (juce::File (juce::String::fromUTF8 (argv[1])), error);
+        std::printf ("load: %s\n", song != nullptr ? "ok" : error.toRawUTF8());
+
+        if (song != nullptr)
+        {
+            std::printf ("duration %.1f s, %.0f Hz\n", song->durationSeconds(), song->sampleRate);
+            double bpm = 0.0;
+            const auto t0 = juce::Time::getMillisecondCounter();
+            const auto cands = findCandidates (*song, 8, &bpm);
+            std::printf ("analysis %.1f s, bpm %.1f, %d parts\n", (juce::Time::getMillisecondCounter() - t0) / 1000.0, bpm, (int) cands.size());
+
+            for (const auto& c : cands)
+                std::printf ("  %.2f - %.2f  score %.2f\n", c.start, c.end, c.score);
+        }
+
+        return song != nullptr ? 0 : 1;
+    }
+
     // ---- demo loop and analysis -----------------------------------------------------------
     auto demo = makeDemoLoop();
     CHECK (demo != nullptr, "demo loop missing");

@@ -10,6 +10,42 @@ export default function App() {
   const { state, meters, patchPad } = useSorato();
   const [selected, setSelected] = useState(0);
   const held = useRef(new Set<number>());
+  const [dragging, setDragging] = useState(false);
+  const [upload, setUpload] = useState<{ name: string; pct: number } | null>(null);
+
+  // Drop a file anywhere on the window to open it.
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+    const over = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      setDragging(true);
+    };
+    const leave = (e: DragEvent) => {
+      if (e.relatedTarget === null) setDragging(false);
+    };
+    const drop = async (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      setDragging(false);
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      setUpload({ name: file.name, pct: 0 });
+      try {
+        await backend.uploadFile(file, (pct) => setUpload({ name: file.name, pct }));
+      } finally {
+        setUpload(null);
+      }
+    };
+    window.addEventListener('dragover', over);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('drop', drop);
+    return () => {
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('drop', drop);
+    };
+  }, []);
 
   // Computer keyboard plays the pads: 1-8 and Q-I.
   useEffect(() => {
@@ -44,7 +80,37 @@ export default function App() {
     };
   }, [state.loaded, state.mode]);
 
-  if (!state.loaded) return <StartScreen state={state} />;
-  if (state.mode === 'dig') return <DigScreen state={state} meters={meters} />;
-  return <MainScreen state={state} meters={meters} selected={selected} setSelected={setSelected} patchPad={patchPad} />;
+  const screen = !state.loaded ? (
+    <StartScreen state={state} />
+  ) : state.mode === 'dig' ? (
+    <DigScreen state={state} meters={meters} />
+  ) : (
+    <MainScreen state={state} meters={meters} selected={selected} setSelected={setSelected} patchPad={patchPad} />
+  );
+
+  return (
+    <>
+      {screen}
+      {(dragging || upload) && (
+        <div className="drop-overlay" role="status">
+          <div className="drop-card">
+            {upload ? (
+              <>
+                <strong>Opening {upload.name}…</strong>
+                <span className="caption">Copying the file into Sorato</span>
+                <span className="meter">
+                  <span style={{ width: `${Math.round(upload.pct * 100)}%` }} />
+                </span>
+              </>
+            ) : (
+              <>
+                <strong>Drop to open</strong>
+                <span className="caption">WAV, MP3, FLAC, AIFF or OGG</span>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
 }

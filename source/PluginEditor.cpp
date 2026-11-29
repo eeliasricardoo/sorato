@@ -100,7 +100,44 @@ SoratoEditor::SoratoEditor (SoratoProcessor& p)
                    processor.loadDemoSong();
                    done (true);
                })
-               .withNativeFunction ("preview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               .withNativeFunction ("uploadChunk", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   // A file dropped on the window arrives from the page in base64 chunks (the web view gives no file path).
+                   // It is rebuilt in Sorato's cache folder and then opened like any other file.
+                   bool ok = false;
+
+                   if (args.size() >= 4)
+                   {
+                       const auto name = juce::File::createLegalFileName (args[0].toString());
+                       const int index = (int) args[1], total = (int) args[2];
+                       const auto folder = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                               .getChildFile ("Sorato").getChildFile ("dropped");
+                       folder.createDirectory();
+                       const auto file = folder.getChildFile (name.isEmpty() ? juce::String ("dropped") : name);
+
+                       if (index == 0)
+                           file.deleteFile();
+
+                       juce::MemoryOutputStream bytes;
+
+                       if (juce::Base64::convertFromBase64 (bytes, args[3].toString()))
+                       {
+                           juce::FileOutputStream out (file);   // positioned at the end of an existing file
+
+                           if (out.openedOk() && out.write (bytes.getData(), bytes.getDataSize()))
+                           {
+                               out.flush();
+                               ok = true;
+
+                               if (index == total - 1)
+                                   processor.loadFile (file);
+                           }
+                       }
+                   }
+
+                   done (ok);
+               })
+               .withNativeFunction ("preview",[this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
                {
                    if (args.size() >= 2)
                        processor.previewRegion ((double) args[0], (double) args[1]);

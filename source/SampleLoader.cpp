@@ -40,12 +40,27 @@ SampleData::Ptr loadSampleFile (const juce::File& file, juce::String& error)
         return nullptr;
     }
 
-    const auto length = (int) reader->lengthInSamples;
+    // MP3 (and some other compressed files) only know an *estimated* length, which can be longer than what
+    // can really be decoded. So read in blocks and keep whatever decodes, instead of failing on the tail.
+    const auto estimated = (int) reader->lengthInSamples;
 
-    juce::AudioBuffer<float> raw ((int) juce::jmax<unsigned int> (reader->numChannels, 2u), length);
+    juce::AudioBuffer<float> raw ((int) juce::jmax<unsigned int> (reader->numChannels, 2u), estimated);
     raw.clear();
 
-    if (! reader->read (&raw, 0, length, 0, true, true))
+    constexpr int block = 1 << 16;
+    int length = 0;
+
+    while (length < estimated)
+    {
+        const int n = juce::jmin (block, estimated - length);
+
+        if (! reader->read (&raw, length, n, (juce::int64) length, true, true))
+            break;
+
+        length += n;
+    }
+
+    if (length < (int) (reader->sampleRate * 0.5))
     {
         error = "Sorato couldn't read that file.";
         return nullptr;

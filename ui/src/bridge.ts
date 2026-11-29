@@ -24,6 +24,8 @@ export interface Backend {
   setPad(index: number, settings: { mode?: PadMode; pitch?: number; gain?: number }): void;
   rechop(maxChops: number, sensitivity: number): void;
   setChops(starts: number[]): void;
+  /** A file dropped on the window: sent to the plugin in chunks (the web view gives no file path). */
+  uploadFile(file: File, onProgress?: (fraction: number) => void): Promise<void>;
 }
 
 type Listener = (payload: unknown) => void;
@@ -57,6 +59,7 @@ function juceBackend(): Backend {
   const setPad = fn('setPad');
   const rechop = fn('rechop');
   const setChops = fn('setChops');
+  const uploadChunk = fn('uploadChunk');
 
   return {
     getState: async () => (await getState()) as SoratoState,
@@ -71,6 +74,17 @@ function juceBackend(): Backend {
     setPad: (i, s) => void setPad(i, s),
     rechop: (n, s) => void rechop(n, s),
     setChops: (c) => void setChops(c),
+    uploadFile: async (file, onProgress) => {
+      const CHUNK = 512 * 1024;
+      const total = Math.max(1, Math.ceil(file.size / CHUNK));
+      for (let i = 0; i < total; i++) {
+        const bytes = new Uint8Array(await file.slice(i * CHUNK, (i + 1) * CHUNK).arrayBuffer());
+        let bin = '';
+        for (let j = 0; j < bytes.length; j += 0x8000) bin += String.fromCharCode(...bytes.subarray(j, j + 0x8000));
+        await uploadChunk(file.name, i, total, btoa(bin));
+        onProgress?.((i + 1) / total);
+      }
+    },
   };
 }
 
@@ -218,6 +232,12 @@ function mockBackend(): Backend {
       state.chops = [...c].sort((a, b) => a - b);
       assign();
       push();
+    },
+    uploadFile: async (_file, onProgress) => {
+      for (let i = 1; i <= 4; i++) {
+        await new Promise((r) => setTimeout(r, 120));
+        onProgress?.(i / 4);
+      }
     },
   };
 }
