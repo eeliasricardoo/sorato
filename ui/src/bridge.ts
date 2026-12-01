@@ -1,5 +1,5 @@
 import * as Juce from '@juce-framework/webview';
-import type { Candidate, ExportResult, Meters, PadMode, SeqState, SoratoState } from './types';
+import type { PadPatch, Candidate, ExportResult, Meters, SeqState, SoratoState } from './types';
 import { PREVIEW_BIT, emptyState } from './types';
 
 /** Everything the UI can ask the plugin to do. In a plain browser (npm run dev) a small fake backend answers instead. */
@@ -21,7 +21,7 @@ export interface Backend {
   pickRegion(start: number, end: number): void;
   backToSong(): void;
   triggerPad(index: number, down: boolean, velocity?: number): void;
-  setPad(index: number, settings: { mode?: PadMode; pitch?: number; gain?: number }): void;
+  setPad(index: number, settings: PadPatch): void;
   rechop(maxChops: number, sensitivity: number): void;
   setChops(starts: number[]): void;
   /** Replaces the loop pattern (steps, swing and the 0/1 rows). */
@@ -30,6 +30,8 @@ export interface Backend {
   setSeqPlaying(playing: boolean): void;
   /** Tempo sync with the project: 0 off, 1 Speed, 2 Keep pitch. */
   setSyncMode(mode: 0 | 1 | 2): void;
+  /** Mono: a new pad cuts the others. Poly: pads play together. */
+  setMono(mono: boolean): void;
   /** Corrects the sample's tempo (half or double time). 0 = back to the detected tempo. */
   setSampleBpm(bpm: number): void;
   exportNow(options: { chops: boolean; loopMidi: boolean; loopAudio: boolean }): Promise<ExportResult>;
@@ -75,6 +77,7 @@ function juceBackend(): Backend {
   const setSequence = fn('setSequence');
   const setSeqPlaying = fn('setSeqPlaying');
   const setSyncMode = fn('setSyncMode');
+  const setMono = fn('setMono');
   const setSampleBpm = fn('setSampleBpm');
   const exportNow = fn('exportNow');
   const revealFolder = fn('revealFolder');
@@ -97,6 +100,7 @@ function juceBackend(): Backend {
     setSequence: (s) => void setSequence(s),
     setSeqPlaying: (p) => void setSeqPlaying(p),
     setSyncMode: (m) => void setSyncMode(m),
+    setMono: (m) => void setMono(m),
     setSampleBpm: (b) => void setSampleBpm(b),
     exportNow: async (o) => (await exportNow(o)) as ExportResult,
     revealFolder: (p) => void revealFolder(p),
@@ -272,6 +276,10 @@ function mockBackend(): Backend {
     },
     setSyncMode: (mode) => {
       state.sync = { ...state.sync, mode, stretched: mode === 2 };
+      push();
+    },
+    setMono: (mono) => {
+      state.mono = mono;
       push();
     },
     setSampleBpm: (b) => {

@@ -53,6 +53,10 @@ juce::AudioBuffer<float> renderLoop (const SampleData::Ptr& sample, const Sample
         player.pads[i].gain.store (pads.pads[i].gain.load());
         player.pads[i].pitch.store (pads.pads[i].pitch.load());
         player.pads[i].mode.store (pads.pads[i].mode.load());
+        player.pads[i].filter.store (pads.pads[i].filter.load());
+        player.pads[i].attackMs.store (pads.pads[i].attackMs.load());
+        player.pads[i].releaseMs.store (pads.pads[i].releaseMs.load());
+        player.pads[i].reverse.store (pads.pads[i].reverse.load());
         player.pads[i].assigned.store (pads.pads[i].assigned.load());
     }
 

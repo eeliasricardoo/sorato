@@ -16,6 +16,11 @@ struct PadSettings
     std::atomic<float>   pitch { 0.0f };     // semitones
     std::atomic<int>     mode  { (int) PadMode::hit };
     std::atomic<bool>    assigned { false };
+    std::atomic<float>   filter    { 0.0f };    // -1 (low-pass) .. 0 (off) .. +1 (high-pass)
+    std::atomic<float>   attackMs  { 2.0f };
+    std::atomic<float>   releaseMs { 8.0f };
+    std::atomic<bool>    reverse   { false };
+    std::atomic<bool>    favorite  { false };   // UI only
 };
 
 /** The sample player: 16 pads, 32 voices. process() is real-time safe (no allocation, no locks). */
@@ -40,6 +45,10 @@ public:
         Used by the step sequencer. */
     void schedule (int pad, bool down, float velocity, int samplePosition) noexcept;
 
+    /** Mono: a new pad cuts every other one. Poly: pads play together. */
+    void setMono (bool m) noexcept               { mono.store (m); }
+    bool isMono() const noexcept                 { return mono.load(); }
+
     void setMasterGain (float linear) noexcept   { masterGain.store (linear); }
 
     /** Plays every new pad faster (>1) or slower (<1), pitch following: "Speed" tempo sync. */
@@ -62,6 +71,11 @@ private:
         double  pos = 0.0, inc = 1.0;
         int64_t start = 0, end = 0;
         float   gain = 1.0f, env = 0.0f;
+        bool    reverse = false;
+        float   atkStep = 0.01f, relStep = 0.005f;
+        float   fa1 = 0, fa2 = 0, fa3 = 0, fk = 0;   // filter coefficients
+        int     fmode = 0;                           // 0 off, 1 low-pass, 2 high-pass
+        float   ic1[2] = {}, ic2[2] = {};
     };
 
     struct Trigger { int pad = 0; bool down = false; float velocity = 1.0f; };
@@ -97,6 +111,7 @@ private:
 
     std::atomic<float>    masterGain { 1.0f };
     std::atomic<double>   tempoRatio { 1.0 };
+    std::atomic<bool>     mono { false };
     std::atomic<uint32_t> playingMask { 0 };
     std::atomic<float>    playhead { -1.0f };
 

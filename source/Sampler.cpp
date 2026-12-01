@@ -124,7 +124,15 @@ void Sampler::handleTrigger (int pad, bool down, float velocity)
     if (end - start < 2)
         return;
 
-    releasePad (pad);   // one voice per pad: re-triggering fades the old one out
+    if (mono.load() && pad != numPads)
+    {
+        for (int q = 0; q < numPads; ++q)
+            releasePad (q);
+    }
+    else
+    {
+        releasePad (pad);   // one voice per pad: re-triggering fades the old one out
+    }
 
     auto* v = findVoice();
 
@@ -140,10 +148,30 @@ void Sampler::handleTrigger (int pad, bool down, float velocity)
     v->age = ++ageCounter;
     v->start = start;
     v->end = end;
-    v->pos = (double) start;
+    v->pos = 0.0;
+    v->reverse = p.reverse.load();
     v->inc = ratio;
     v->gain = p.gain.load() * juce::jlimit (0.0f, 1.0f, velocity);
     v->env = 0.0f;
+    v->atkStep = (float) (1.0 / (juce::jmax (0.5, (double) p.attackMs.load()) * 0.001 * hostRate));
+    v->relStep = (float) (1.0 / (juce::jmax (1.0, (double) p.releaseMs.load()) * 0.001 * hostRate));
+
+    // one-knob filter: left of centre = low-pass, right = high-pass (TPT state-variable filter)
+    const float f = juce::jlimit (-1.0f, 1.0f, p.filter.load());
+    v->ic1[0] = v->ic1[1] = v->ic2[0] = v->ic2[1] = 0.0f;
+    v->fmode = f < -0.02f ? 1 : (f > 0.02f ? 2 : 0);
+
+    if (v->fmode != 0)
+    {
+        const double t = std::abs ((double) f);
+        const double cutoff = v->fmode == 1 ? 20000.0 * std::pow (0.01, t) : 20.0 * std::pow (200.0, t);
+        const double g = std::tan (juce::MathConstants<double>::pi * juce::jmin (cutoff, hostRate * 0.45) / hostRate);
+        const double k = 1.2;
+        v->fk = (float) k;
+        v->fa1 = (float) (1.0 / (1.0 + g * (g + k)));
+        v->fa2 = (float) (g * v->fa1);
+        v->fa3 = (float) (g * v->fa2);
+    }
 }
 
 void Sampler::renderVoices (juce::AudioBuffer<float>& out, int startSample, int num)
@@ -170,7 +198,7 @@ void Sampler::renderVoices (juce::AudioBuffer<float>& out, int startSample, int 
         {
             if (v.releasing)
             {
-                v.env -= releaseStep;
+                v.env -= v.relStep;
 
                 if (v.env <= 0.0f)
                 {
@@ -180,13 +208,15 @@ void Sampler::renderVoices (juce::AudioBuffer<float>& out, int startSample, int 
             }
             else if (v.env < 1.0f)
             {
-                v.env = juce::jmin (1.0f, v.env + attackStep);
+                v.env = juce::jmin (1.0f, v.env + v.atkStep);
             }
 
-            if (v.pos >= (double) v.end)
+            const double len = (double) (v.end - v.start);
+
+            if (v.pos >= len)
             {
                 if (v.loop)
-                    v.pos -= (double) (v.end - v.start);
+                    v.pos -= len;
                 else
                 {
                     v.active = false;
@@ -194,18 +224,37 @@ void Sampler::renderVoices (juce::AudioBuffer<float>& out, int startSample, int 
                 }
             }
 
-            const auto idx = (int64_t) v.pos;
+            const double absPos = v.reverse ? (double) (v.end - 1) - v.pos : (double) v.start + v.pos;
+            const auto idx = juce::jmax<int64_t> (0, (int64_t) absPos);
             const auto next = juce::jmin (idx + 1, total - 1);
-            const float frac = (float) (v.pos - (double) idx);
+            const float frac = (float) (absPos - (double) idx);
 
             float l = srcL[idx] + (srcL[next] - srcL[idx]) * frac;
             float r = srcR[idx] + (srcR[next] - srcR[idx]) * frac;
+
+            if (v.fmode != 0)
+            {
+                float in[2] = { l, r };
+
+                for (int c = 0; c < 2; ++c)
+                {
+                    const float v3 = in[c] - v.ic2[c];
+                    const float v1 = v.fa1 * v.ic1[c] + v.fa2 * v3;
+                    const float v2 = v.ic2[c] + v.fa2 * v.ic1[c] + v.fa3 * v3;
+                    v.ic1[c] = 2.0f * v1 - v.ic1[c];
+                    v.ic2[c] = 2.0f * v2 - v.ic2[c];
+                    in[c] = v.fmode == 1 ? v2 : in[c] - v.fk * v1 - v2;
+                }
+
+                l = in[0];
+                r = in[1];
+            }
 
             float g = v.gain * v.env * master;
 
             if (! v.loop)
             {
-                const double remaining = ((double) v.end - v.pos) / v.inc;
+                const double remaining = (len - v.pos) / v.inc;
 
                 if (remaining < tailSamples)
                     g *= (float) (remaining / tailSamples);

@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { backend } from '../bridge';
-import type { Meters, PadMode, PadState, SoratoState } from '../types';
+import type { Meters, PadMode, PadPatch, SoratoState } from '../types';
+import { PREVIEW_BIT } from '../types';
 import { PAD_KEYS, formatTime, padColor } from '../theme';
 import { SyncBar } from '../components/SyncBar';
 import { TopBar } from '../components/TopBar';
 import type { View } from '../components/TopBar';
-import { Banner, Button, Segmented, Slider } from '../components/Controls';
+import { Banner, Button, Knob, Segmented, Toggle } from '../components/Controls';
 import { PadGrid } from '../components/PadGrid';
 import { Waveform } from '../components/Waveform';
 
@@ -17,13 +18,18 @@ interface Props {
   onExport: () => void;
   selected: number;
   setSelected: (i: number) => void;
-  patchPad: (index: number, patch: Partial<Pick<PadState, 'mode' | 'pitch' | 'gain'>>) => void;
+  patchPad: (index: number, patch: PadPatch) => void;
 }
 
 const MODES = [
   { value: 0 as PadMode, label: 'Hit' },
   { value: 1 as PadMode, label: 'Hold' },
   { value: 2 as PadMode, label: 'Loop' },
+];
+
+const VOICES = [
+  { value: 0, label: 'Poly' },
+  { value: 1, label: 'Mono' },
 ];
 
 const COUNTS = [4, 8, 12, 16].map((n) => ({ value: n, label: String(n) }));
@@ -65,6 +71,15 @@ export function MainScreen({ state, meters, view, setView, onExport, selected, s
             <div className="row">
               <h2>{state.chops.length} chops</h2>
               <Segmented items={COUNTS} value={count} onChange={setCount} />
+              <Toggle on={(meters.mask & PREVIEW_BIT) !== 0} onChange={(on) => (on ? backend.preview(0, duration) : backend.stopPreview())} title="Play the whole sample on a loop">
+                {(meters.mask & PREVIEW_BIT) !== 0 ? '■ Stop' : '▶ Play sample'}
+              </Toggle>
+              <Segmented items={VOICES} value={state.mono ? 1 : 0} onChange={(v) => backend.setMono(v === 1)} />
+              {state.key.name && (
+                <span className="key-chip" title={`Detected key (${Math.round(state.key.confidence * 100)}% sure)`}>
+                  <span className="caption">Key</span> {state.key.name}
+                </span>
+              )}
             </div>
             <div className="row">
               <span className="caption">Fewer</span>
@@ -107,6 +122,11 @@ export function MainScreen({ state, meters, view, setView, onExport, selected, s
             </span>
             <h2>{pad.assigned ? `Chop ${selected + 1}` : 'Empty pad'}</h2>
             <span className="caption">key {PAD_KEYS[selected].toUpperCase()}</span>
+            {pad.assigned && (
+              <button className={`star ${pad.favorite ? 'on' : ''}`} aria-pressed={pad.favorite} title="Favourite" onClick={() => patchPad(selected, { favorite: !pad.favorite })}>
+                {pad.favorite ? '★' : '☆'}
+              </button>
+            )}
           </div>
 
           {pad.assigned ? (
@@ -115,8 +135,18 @@ export function MainScreen({ state, meters, view, setView, onExport, selected, s
               <p className="caption">
                 {formatTime(pad.start)} – {formatTime(pad.end)} · {(pad.end - pad.start).toFixed(2)} s
               </p>
-              <Slider label="Pitch" value={pad.pitch} min={-12} max={12} step={1} format={(v) => `${v > 0 ? '+' : ''}${v} st`} onChange={(pitch) => patchPad(selected, { pitch })} />
-              <Slider label="Volume" value={pad.gain} min={0} max={1.5} step={0.01} format={(v) => `${Math.round(v * 100)}%`} onChange={(gain) => patchPad(selected, { gain })} />
+              <div className="knobs">
+                <Knob label="Level" value={pad.gain} min={0} max={1.5} def={1} format={(v) => `${Math.round(v * 100)}%`} onChange={(gain) => patchPad(selected, { gain })} />
+                <Knob label="Filter" value={pad.filter} min={-1} max={1} def={0} bipolar format={(v) => (Math.abs(v) < 0.02 ? 'off' : v < 0 ? `LP ${Math.round(-v * 100)}` : `HP ${Math.round(v * 100)}`)} onChange={(filter) => patchPad(selected, { filter })} />
+                <Knob label="Attack" value={pad.attack} min={0.5} max={500} def={2} format={(v) => (v < 10 ? `${v.toFixed(1)} ms` : `${Math.round(v)} ms`)} onChange={(attack) => patchPad(selected, { attack })} />
+                <Knob label="Release" value={pad.release} min={1} max={2000} def={8} format={(v) => (v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1)} s`)} onChange={(release) => patchPad(selected, { release })} />
+                <Knob label="Pitch" value={pad.pitch} min={-12} max={12} def={0} bipolar format={(v) => `${v > 0 ? '+' : ''}${Math.round(v)} st`} onChange={(pitch) => patchPad(selected, { pitch: Math.round(pitch) })} />
+              </div>
+              <div className="row-tools">
+                <Toggle on={pad.reverse} onChange={(reverse) => patchPad(selected, { reverse })}>
+                  Reverse
+                </Toggle>
+              </div>
               <p className="hint">
                 <strong>Hit</strong> plays the whole chop. <strong>Hold</strong> plays while you hold the key. <strong>Loop</strong> repeats it.
               </p>

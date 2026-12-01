@@ -47,4 +47,15 @@ std::vector<float> computePeaks (const SampleData& sample, int columns);
 /** Finds the best bar-aligned loops in a song (steady tempo assumed). Heavy: background thread. */
 std::vector<Candidate> findCandidates (const SampleData& sample, int maxCandidates, double* bpmOut = nullptr);
 
+/** Musical key of a sound: tonic 0..11 (C = 0), major/minor, and how sure we are (0..1). tonic < 0 = unknown. */
+struct KeyResult
+{
+    int   tonic = -1;
+    bool  minor = false;
+    float confidence = 0.0f;
+};
+
+/** Chromagram + Krumhansl key profiles. Analyses up to the first 90 s. Background thread. */
+KeyResult detectKey (const SampleData& sample);
+
 } // namespace sorato

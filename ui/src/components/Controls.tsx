@@ -57,3 +57,69 @@ export function Checkbox({ checked, onChange, label, hint, right }: { checked: b
     </button>
   );
 }
+
+/** A round knob: drag up/down (or use the wheel), double-click to reset. */
+export function Knob({ label, value, min, max, def, format, onChange, bipolar = false }: { label: string; value: number; min: number; max: number; def: number; format: (v: number) => string; onChange: (v: number) => void; bipolar?: boolean }) {
+  const norm = (value - min) / (max - min);
+  const angle = -135 + norm * 270;
+  const R = 17;
+  const arc = (from: number, to: number) => {
+    const p = (a: number) => [22 + R * Math.sin((a * Math.PI) / 180), 22 - R * Math.cos((a * Math.PI) / 180)];
+    const [x1, y1] = p(from);
+    const [x2, y2] = p(to);
+    return `M${x1} ${y1} A${R} ${R} 0 ${Math.abs(to - from) > 180 ? 1 : 0} ${to > from ? 1 : 0} ${x2} ${y2}`;
+  };
+  const from = bipolar ? -135 + ((def - min) / (max - min)) * 270 : -135;
+  const clamp = (v: number) => Math.min(max, Math.max(min, v));
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const y0 = e.clientY;
+    const v0 = value;
+    const move = (ev: PointerEvent) => onChange(clamp(v0 + ((y0 - ev.clientY) / 150) * (max - min)));
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+  };
+
+  return (
+    <div
+      className="knob"
+      role="slider"
+      tabIndex={0}
+      aria-label={label}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => onChange(def)}
+      onWheel={(e) => onChange(clamp(value - Math.sign(e.deltaY) * ((max - min) / 40)))}
+      onKeyDown={(e) => {
+        const d = (max - min) / 40;
+        if (e.key === 'ArrowUp' || e.key === 'ArrowRight') onChange(clamp(value + d));
+        if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') onChange(clamp(value - d));
+      }}
+    >
+      <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden>
+        <path d={arc(-135, 135)} className="knob-track" />
+        {Math.abs(angle - from) > 1 && <path d={arc(Math.min(from, angle), Math.max(from, angle))} className="knob-value" />}
+        <line x1="22" y1="22" x2={22 + 11 * Math.sin((angle * Math.PI) / 180)} y2={22 - 11 * Math.cos((angle * Math.PI) / 180)} className="knob-hand" />
+      </svg>
+      <span className="knob-value-text">{format(value)}</span>
+      <span className="knob-label">{label}</span>
+    </div>
+  );
+}
+
+export function Toggle({ on, onChange, children, title }: { on: boolean; onChange: (v: boolean) => void; children: ReactNode; title?: string }) {
+  return (
+    <button className={`toggle ${on ? 'on' : ''}`} aria-pressed={on} title={title} onClick={() => onChange(!on)}>
+      {children}
+    </button>
+  );
+}

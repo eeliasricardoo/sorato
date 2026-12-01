@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { backend, onEvent } from './bridge';
-import type { Meters, PadState, SeqState, SoratoState } from './types';
+import type { Meters, PadPatch, SeqState, SoratoState } from './types';
 import { emptyState } from './types';
 
 /** Keeps the UI in sync with the plugin: full state when something is loaded or re-chopped, small meters 30x per second. */
@@ -21,7 +21,7 @@ export function useSorato() {
   }, []);
 
   /** Pad settings change while a slider moves: update the screen at once and tell the plugin. */
-  const patchPad = useCallback((index: number, patch: Partial<Pick<PadState, 'mode' | 'pitch' | 'gain'>>) => {
+  const patchPad = useCallback((index: number, patch: PadPatch) => {
     setState((s) => ({ ...s, pads: s.pads.map((p) => (p.index === index ? { ...p, ...patch } : p)) }));
     backend.setPad(index, patch);
   }, []);

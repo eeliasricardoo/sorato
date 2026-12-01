@@ -8,6 +8,20 @@ export interface PadState {
   mode: PadMode;
   pitch: number; // semitones
   gain: number; // linear 0..1.5
+  filter: number; // -1 low-pass .. 0 off .. 1 high-pass
+  attack: number; // ms
+  release: number; // ms
+  reverse: boolean;
+  favorite: boolean;
+}
+
+export type PadPatch = Partial<Pick<PadState, 'mode' | 'pitch' | 'gain' | 'filter' | 'attack' | 'release' | 'reverse' | 'favorite'>>;
+
+export interface KeyState {
+  name: string; // "A minor", or empty when unknown
+  tonic: number;
+  minor: boolean;
+  confidence: number;
 }
 
 /** A part of a song that Sorato suggests sampling. */
@@ -47,6 +61,8 @@ export interface SoratoState {
   sync: SyncState;
   tempo: number;
   canUndo: boolean;
+  mono: boolean;
+  key: KeyState;
   canRedo: boolean;
 }
 
@@ -99,6 +115,8 @@ export const emptyState: SoratoState = {
   sync: { mode: 0, sampleBpm: 0, detectedBpm: 0, overridden: false, hostBpm: 0, stretching: false, stretched: false },
   tempo: 120,
   canUndo: false,
+  mono: false,
+  key: { name: '', tonic: -1, minor: false, confidence: 0 },
   canRedo: false,
   pads: Array.from({ length: 16 }, (_, index) => ({
     index,
@@ -108,5 +126,10 @@ export const emptyState: SoratoState = {
     mode: 0,
     pitch: 0,
     gain: 1,
+    filter: 0,
+    attack: 2,
+    release: 8,
+    reverse: false,
+    favorite: false,
   })),
 };

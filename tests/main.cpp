@@ -618,6 +618,132 @@ int main (int argc, char** argv)
         folder.deleteRecursively();
     }
 
+    // ---- pad shaping: reverse, filter, attack, mono; key detection ----------------------------
+    {
+        const double rate = 44100.0;
+        SampleData::Ptr ramp (new SampleData());
+        ramp->sampleRate = rate;
+        ramp->audio.setSize (2, 20000);
+
+        for (int i = 0; i < 20000; ++i)
+            for (int c = 0; c < 2; ++c)
+                ramp->audio.setSample (c, i, (float) i / 20000.0f);
+
+        auto run = [&] (Sampler& s, int blocks)
+        {
+            juce::AudioBuffer<float> o (2, 512);
+            juce::MidiBuffer m;
+            juce::AudioBuffer<float> all (2, 512 * blocks);
+
+            for (int b = 0; b < blocks; ++b)
+            {
+                s.process (o, m);
+                all.copyFrom (0, b * 512, o, 0, 0, 512);
+                all.copyFrom (1, b * 512, o, 1, 0, 512);
+            }
+
+            return all;
+        };
+
+        auto setup = [&] (Sampler& s, int pad)
+        {
+            s.prepare (rate);
+            s.setSample (ramp);
+            s.pads[pad].start.store (0);
+            s.pads[pad].end.store (20000);
+            s.pads[pad].assigned.store (true);
+            s.pads[pad].attackMs.store (0.5f);
+            s.pads[pad].releaseMs.store (1.0f);
+        };
+
+        Sampler fwd, rev;
+        setup (fwd, 0);
+        setup (rev, 0);
+        rev.pads[0].reverse.store (true);
+        fwd.postTrigger (0, true, 1.0f);
+        rev.postTrigger (0, true, 1.0f);
+        const auto a = run (fwd, 4), b = run (rev, 4);
+        CHECK (a.getSample (0, 1000) < 0.2f && a.getSample (0, 1000) > 0.0f, "forward ramp starts low: %f", a.getSample (0, 1000));
+        CHECK (b.getSample (0, 1000) > 0.8f, "reverse ramp starts high: %f", b.getSample (0, 1000));
+        CHECK (b.getSample (0, 1500) < b.getSample (0, 1000), "reverse ramp falls");
+
+        // attack: a slow attack is quieter at the start
+        Sampler slow;
+        setup (slow, 0);
+        slow.pads[0].attackMs.store (200.0f);
+        slow.postTrigger (0, true, 1.0f);
+        const auto s1 = run (slow, 4);
+        CHECK (std::abs (s1.getSample (0, 300)) < 0.5f * std::abs (a.getSample (0, 300)) + 0.001f, "slow attack is gentler");
+
+        // filter: a 10 kHz sine through the low-pass is much quieter; through the high-pass it stays
+        SampleData::Ptr sine (new SampleData());
+        sine->sampleRate = rate;
+        sine->audio.setSize (2, 30000);
+
+        for (int i = 0; i < 30000; ++i)
+            for (int c = 0; c < 2; ++c)
+                sine->audio.setSample (c, i, std::sin (juce::MathConstants<float>::twoPi * 10000.0f * (float) i / (float) rate));
+
+        auto rms = [&] (float filter)
+        {
+            Sampler s;
+            s.prepare (rate);
+            s.setSample (sine);
+            s.pads[0].start.store (0);
+            s.pads[0].end.store (30000);
+            s.pads[0].assigned.store (true);
+            s.pads[0].filter.store (filter);
+            s.postTrigger (0, true, 1.0f);
+            const auto o = run (s, 20);
+            return o.getRMSLevel (0, 4000, 4000);
+        };
+
+        const float dry = rms (0.0f), lp = rms (-0.8f), hp = rms (0.5f);
+        CHECK (lp < dry * 0.2f, "low-pass cuts 10 kHz: dry %f, lp %f", dry, lp);
+        CHECK (hp > dry * 0.7f, "high-pass keeps 10 kHz: dry %f, hp %f", dry, hp);
+
+        // mono: a second pad cuts the first
+        Sampler mono;
+        setup (mono, 0);
+        mono.pads[1].start.store (0);
+        mono.pads[1].end.store (20000);
+        mono.pads[1].assigned.store (true);
+        mono.pads[0].mode.store ((int) PadMode::loop);
+        mono.pads[1].mode.store ((int) PadMode::loop);
+        mono.setMono (true);
+        mono.postTrigger (0, true, 1.0f);
+        run (mono, 2);
+        mono.postTrigger (1, true, 1.0f);
+        run (mono, 4);
+        CHECK ((mono.getPlayingMask() & 1u) == 0 && (mono.getPlayingMask() & 2u) != 0, "mono: pad 2 cut pad 1, mask %u", mono.getPlayingMask());
+
+        // key: a C major chord, then A minor
+        auto chord = [&] (std::initializer_list<double> hz)
+        {
+            SampleData::Ptr c (new SampleData());
+            c->sampleRate = rate;
+            c->audio.setSize (2, (int) (rate * 6));
+
+            for (int i = 0; i < c->audio.getNumSamples(); ++i)
+            {
+                float v = 0.0f;
+
+                for (auto f : hz)
+                    v += 0.2f * std::sin ((float) (juce::MathConstants<double>::twoPi * f * i / rate));
+
+                c->audio.setSample (0, i, v);
+                c->audio.setSample (1, i, v);
+            }
+
+            return c;
+        };
+
+        const auto kc = detectKey (*chord ({ 261.63, 329.63, 392.0 }));
+        CHECK (kc.tonic == 0 && ! kc.minor, "C major detected as %d %s", kc.tonic, kc.minor ? "minor" : "major");
+        const auto ka = detectKey (*chord ({ 220.0, 261.63, 329.63 }));
+        CHECK (ka.tonic == 9 && ka.minor, "A minor detected as %d %s", ka.tonic, ka.minor ? "minor" : "major");
+    }
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL GOOD" : "FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

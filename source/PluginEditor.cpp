@@ -125,6 +125,13 @@ SoratoEditor::SoratoEditor (SoratoProcessor& p)
 
                    done (true);
                })
+               .withNativeFunction ("setMono", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   if (args.size() >= 1)
+                       processor.setMono ((bool) args[0]);
+
+                   done (true);
+               })
                .withNativeFunction ("setSyncMode", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
                {
                    if (args.size() >= 1)

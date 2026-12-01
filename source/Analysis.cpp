@@ -721,3 +721,85 @@ AnalysisResult analyse (const SampleData& sample, const AnalysisSettings& settin
 }
 
 } // namespace sorato
+
+namespace sorato
+{
+
+KeyResult detectKey (const SampleData& sample)
+{
+    KeyResult result;
+    const auto mono = mixToMono (sample);
+    const int maxN = (int) std::min<double> ((double) mono.size(), 90.0 * sample.sampleRate);
+
+    constexpr int order = 13, size = 1 << order, hop = size;   // 8192-point frames, no overlap: enough for pitch classes
+    if (maxN < size * 2 || sample.sampleRate <= 0.0)
+        return result;
+
+    juce::dsp::FFT fft (order);
+    std::vector<float> frame ((size_t) size * 2), window ((size_t) size);
+
+    for (int i = 0; i < size; ++i)
+        window[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) size);
+
+    double chroma[12] = {};
+    const double binHz = sample.sampleRate / size;
+
+    for (int pos = 0; pos + size <= maxN; pos += hop)
+    {
+        std::fill (frame.begin(), frame.end(), 0.0f);
+
+        for (int i = 0; i < size; ++i)
+            frame[(size_t) i] = mono[(size_t) (pos + i)] * window[(size_t) i];
+
+        fft.performFrequencyOnlyForwardTransform (frame.data());
+
+        for (int b = 1; b < size / 2; ++b)
+        {
+            const double hz = b * binHz;
+
+            if (hz < 65.0 || hz > 2100.0)
+                continue;
+
+            const double midi = 69.0 + 12.0 * std::log2 (hz / 440.0);
+            const int pc = ((int) std::lround (midi) % 12 + 12) % 12;
+            chroma[pc] += (double) frame[(size_t) b] * (double) frame[(size_t) b];
+        }
+    }
+
+    static const double major[12] = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
+    static const double minor[12] = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
+
+    auto correlate = [&] (const double* profile, int shift)
+    {
+        double mc = 0, mp = 0;
+
+        for (int i = 0; i < 12; ++i) { mc += chroma[i]; mp += profile[i]; }
+
+        mc /= 12; mp /= 12;
+        double num = 0, dc = 0, dp = 0;
+
+        for (int i = 0; i < 12; ++i)
+        {
+            const double c = chroma[(i + shift) % 12] - mc, p = profile[i] - mp;
+            num += c * p; dc += c * c; dp += p * p;
+        }
+
+        return dc > 0 && dp > 0 ? num / std::sqrt (dc * dp) : 0.0;
+    };
+
+    double best = -2.0, second = -2.0;
+
+    for (int t = 0; t < 12; ++t)
+        for (int m = 0; m < 2; ++m)
+        {
+            const double r = correlate (m ? minor : major, t);
+
+            if (r > best) { second = best; best = r; result.tonic = t; result.minor = m == 1; }
+            else if (r > second) second = r;
+        }
+
+    result.confidence = (float) juce::jlimit (0.0, 1.0, (best - second) * 6.0 + (best - 0.4));
+    return result;
+}
+
+} // namespace sorato

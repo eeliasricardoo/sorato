@@ -197,3 +197,21 @@ input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 12p
 .syncbar .btn { padding: 4px 8px; }
 .bpm { font-size: 12px; font-variant-numeric: tabular-nums; }
 .sync-status { color: var(--text-2); }
+
+/* knobs and toggles */
+.knob { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 56px; cursor: ns-resize; user-select: none; touch-action: none; outline: none; }
+.knob:focus-visible svg { outline: 2px solid var(--text-2); border-radius: 50%; }
+.knob-track { fill: none; stroke: var(--overlay); stroke-width: 3; stroke-linecap: round; }
+.knob-value { fill: none; stroke: var(--text); stroke-width: 3; stroke-linecap: round; }
+.knob-hand { stroke: var(--text); stroke-width: 2; stroke-linecap: round; }
+.knob-value-text { font-size: 11px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.knob-label { font-size: 10px; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.06em; }
+.knobs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 0; justify-items: center; }
+.toggle { height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--overlay); background: transparent; color: var(--text-2); font-size: 11px; font-weight: 600; cursor: pointer; }
+.toggle:hover { color: var(--text); }
+.toggle.on { background: var(--text); color: var(--bg, #1a1a1a); border-color: var(--text); }
+.star { background: none; border: 0; font-size: 18px; line-height: 1; color: var(--text-2); cursor: pointer; padding: 0 2px; }
+.star.on { color: #f2c14e; }
+.key-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; background: var(--overlay); font-size: 11px; font-weight: 600; }
+.key-chip .caption { margin: 0; }
+.inspector .row-tools { display: flex; gap: 8px; align-items: center; }

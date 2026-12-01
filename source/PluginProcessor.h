@@ -105,6 +105,8 @@ public:
     void redo();
 
     /** Tempo sync: 0 = off, 1 = Speed (pitch follows), 2 = Keep pitch (time-stretch). Follows the host's tempo. */
+    void setMono (bool m);
+
     void setSyncMode (int mode);
     /** Corrects the sample's tempo (e.g. half or double time). 0 = back to the detected tempo. */
     void setSampleBpm (double bpmValue);
@@ -140,6 +142,8 @@ private:
         std::vector<double> chops;
         int mode[numPads] = {};
         float pitch[numPads] = {}, gain[numPads] = {};
+        float filter[numPads] = {}, attack[numPads] = {}, release[numPads] = {};
+        bool reverse[numPads] = {}, favorite[numPads] = {};
         uint64_t rows[numPads] = {};
         int steps = 16;
         float swing = 0.0f;
@@ -178,6 +182,8 @@ private:
 
     // Message-thread state describing what is loaded.
     SampleData::Ptr sample;            // what the sampler plays now
+    mutable const SampleData* keyOf = nullptr;  // which sample `keyCache` was computed for
+    mutable KeyResult keyCache;
     SampleData::Ptr source;            // the whole song, when `sample` is a part of it (or while digging)
     std::vector<float> peaks;          // overview of `sample`
     std::vector<float> sourcePeaks;    // overview of `source`
