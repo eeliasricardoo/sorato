@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { backend } from '../bridge';
 import type { Meters, PadMode, PadState, SoratoState } from '../types';
 import { PAD_KEYS, formatTime, padColor } from '../theme';
+import { SyncBar } from '../components/SyncBar';
 import { TopBar } from '../components/TopBar';
 import type { View } from '../components/TopBar';
 import { Banner, Button, Segmented, Slider } from '../components/Controls';
@@ -37,6 +38,7 @@ export function MainScreen({ state, meters, view, setView, onExport, selected, s
   return (
     <div className="screen main">
       <TopBar state={state} view={view} setView={setView} onExport={onExport} />
+      <SyncBar state={state} meters={meters} />
 
       {state.error && (
         <div className="banner-slot">

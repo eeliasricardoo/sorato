@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.22)
+cmake_minimum_required(VERSION 3.24)
 
 # macOS: universal binary, minimum macOS 11. Must be set before project().
 if(APPLE)
@@ -29,6 +29,13 @@ FetchContent_Declare(JUCE
     GIT_TAG        9.0.6
     GIT_SHALLOW    TRUE)
 FetchContent_MakeAvailable(JUCE)
+
+# Time-stretching that keeps the pitch (used by "Keep pitch" tempo sync). MIT licence, header-only.
+FetchContent_Declare(signalsmith-stretch
+    GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
+    GIT_TAG        1.4.0
+    GIT_SHALLOW    TRUE)
+FetchContent_MakeAvailable(signalsmith-stretch)
 
 # ----------------------------------------------------------------------------------------------
 # Windows: JUCE links WebView2 statically and needs the Microsoft.Web.WebView2 NuGet package.
@@ -115,7 +122,8 @@ target_sources(Sorato PRIVATE
     source/Analysis.cpp
     source/SampleLoader.cpp
     source/Sequencer.cpp
-    source/Exporter.cpp)
+    source/Exporter.cpp
+    source/Stretcher.cpp)
 
 target_include_directories(Sorato PRIVATE source)
 
@@ -142,11 +150,12 @@ if(SORATO_BUILD_TESTS)
         source/Analysis.cpp
         source/SampleLoader.cpp
     source/Sequencer.cpp
-    source/Exporter.cpp)
+    source/Exporter.cpp
+    source/Stretcher.cpp)
     target_include_directories(SoratoTests PRIVATE source)
     target_compile_definitions(SoratoTests PRIVATE JUCE_STRICT_REFCOUNTEDPOINTER=1)
     target_link_libraries(SoratoTests
-        PRIVATE juce::juce_audio_formats juce::juce_audio_basics juce::juce_dsp juce::juce_core
+        PRIVATE juce::juce_audio_formats juce::juce_audio_basics juce::juce_dsp juce::juce_core signalsmith-stretch
         PUBLIC  juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
     # The whole song flow through the real processor, with its background worker and message loop.
@@ -159,10 +168,11 @@ if(SORATO_BUILD_TESTS)
         source/Analysis.cpp
         source/SampleLoader.cpp
     source/Sequencer.cpp
-    source/Exporter.cpp)
+    source/Exporter.cpp
+    source/Stretcher.cpp)
     target_include_directories(SoratoFlowTests PRIVATE source)
     target_compile_definitions(SoratoFlowTests PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_STRICT_REFCOUNTEDPOINTER=1 SORATO_VERSION_STRING="${PROJECT_VERSION}")
-    target_link_libraries(SoratoFlowTests PRIVATE SoratoUI juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp juce::juce_gui_extra
+    target_link_libraries(SoratoFlowTests PRIVATE signalsmith-stretch SoratoUI juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp juce::juce_gui_extra
         PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
     if(WIN32)
         target_compile_definitions(SoratoFlowTests PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1)
@@ -175,6 +185,7 @@ endif()
 target_link_libraries(Sorato
     PRIVATE
         SoratoUI
+        signalsmith-stretch
         juce::juce_audio_utils
         juce::juce_audio_formats
         juce::juce_dsp

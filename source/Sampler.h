@@ -42,6 +42,9 @@ public:
 
     void setMasterGain (float linear) noexcept   { masterGain.store (linear); }
 
+    /** Plays every new pad faster (>1) or slower (<1), pitch following: "Speed" tempo sync. */
+    void setTempoRatio (double ratio) noexcept   { tempoRatio.store (juce::jlimit (0.25, 4.0, ratio)); }
+
     uint32_t getPlayingMask() const noexcept     { return playingMask.load(); }
     float    getPlayhead() const noexcept        { return playhead.load(); }   // 0..1, or -1 when silent
 
@@ -93,6 +96,7 @@ private:
     float attackStep = 0.01f, releaseStep = 0.005f;
 
     std::atomic<float>    masterGain { 1.0f };
+    std::atomic<double>   tempoRatio { 1.0 };
     std::atomic<uint32_t> playingMask { 0 };
     std::atomic<float>    playhead { -1.0f };
 

@@ -28,6 +28,10 @@ export interface Backend {
   setSequence(seq: Pick<SeqState, 'steps' | 'swing' | 'pattern'>): void;
   /** Plays the loop on Sorato's own clock. The host's play button drives it too. */
   setSeqPlaying(playing: boolean): void;
+  /** Tempo sync with the project: 0 off, 1 Speed, 2 Keep pitch. */
+  setSyncMode(mode: 0 | 1 | 2): void;
+  /** Corrects the sample's tempo (half or double time). 0 = back to the detected tempo. */
+  setSampleBpm(bpm: number): void;
   exportNow(options: { chops: boolean; loopMidi: boolean; loopAudio: boolean }): Promise<ExportResult>;
   revealFolder(path: string): void;
   undo(): void;
@@ -70,6 +74,8 @@ function juceBackend(): Backend {
   const uploadChunk = fn('uploadChunk');
   const setSequence = fn('setSequence');
   const setSeqPlaying = fn('setSeqPlaying');
+  const setSyncMode = fn('setSyncMode');
+  const setSampleBpm = fn('setSampleBpm');
   const exportNow = fn('exportNow');
   const revealFolder = fn('revealFolder');
   const undo = fn('undo');
@@ -90,6 +96,8 @@ function juceBackend(): Backend {
     setChops: (c) => void setChops(c),
     setSequence: (s) => void setSequence(s),
     setSeqPlaying: (p) => void setSeqPlaying(p),
+    setSyncMode: (m) => void setSyncMode(m),
+    setSampleBpm: (b) => void setSampleBpm(b),
     exportNow: async (o) => (await exportNow(o)) as ExportResult,
     revealFolder: (p) => void revealFolder(p),
     undo: () => void undo(),
@@ -165,6 +173,7 @@ function mockBackend(): Backend {
       duration,
       bpm: 92,
       bpmConfidence: 0.9,
+      sync: { mode: state.sync.mode, sampleBpm: 92, detectedBpm: 92, overridden: false, hostBpm: 98, stretching: false, stretched: false },
       peaks: loopPeaks(),
       chops: [...loopChops].map((c) => (c / LOOP) * duration),
       ...extra,
@@ -218,15 +227,15 @@ function mockBackend(): Backend {
     },
     preview: (a, b) => {
       mask |= PREVIEW_BIT;
-      emit('meters', { mask, playhead: (a + (b - a) * 0.3) / (state.duration ?? SONG), step: -1 } satisfies Meters);
+      emit('meters', { mask, playhead: (a + (b - a) * 0.3) / (state.duration ?? SONG), step: -1, hostBpm: 98 } satisfies Meters);
     },
     stopPreview: () => {
       mask &= ~PREVIEW_BIT;
-      emit('meters', { mask, playhead: -1, step: -1 } satisfies Meters);
+      emit('meters', { mask, playhead: -1, step: -1, hostBpm: 98 } satisfies Meters);
     },
     pickRegion: (a, b) => {
       mask &= ~PREVIEW_BIT;
-      emit('meters', { mask, playhead: -1, step: -1 } satisfies Meters);
+      emit('meters', { mask, playhead: -1, step: -1, hostBpm: 98 } satisfies Meters);
       const m = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
       showChop(`Demo song [${m(a)}-${m(b)}]`, b - a, { hasSource: true, regionStart: a, regionEnd: b, sourceName: 'Demo song.wav', candidates: source?.candidates ?? [] });
     },
@@ -238,7 +247,7 @@ function mockBackend(): Backend {
     },
     triggerPad: (i, down) => {
       mask = down ? mask | (1 << i) : mask & ~(1 << i);
-      emit('meters', { mask, playhead: down ? 0.4 : -1, step: -1 } satisfies Meters);
+      emit('meters', { mask, playhead: down ? 0.4 : -1, step: -1, hostBpm: 98 } satisfies Meters);
     },
     setPad: (i, s) => {
       state.pads[i] = { ...state.pads[i], ...s } as SoratoState['pads'][number];
@@ -259,7 +268,16 @@ function mockBackend(): Backend {
     setSeqPlaying: (playing) => {
       state.seq = { ...state.seq, playing };
       push();
-      if (!playing) emit('meters', { mask, playhead: -1, step: -1 } satisfies Meters);
+      if (!playing) emit('meters', { mask, playhead: -1, step: -1, hostBpm: 98 } satisfies Meters);
+    },
+    setSyncMode: (mode) => {
+      state.sync = { ...state.sync, mode, stretched: mode === 2 };
+      push();
+    },
+    setSampleBpm: (b) => {
+      const next = b > 0 ? b : state.sync.detectedBpm;
+      state.sync = { ...state.sync, sampleBpm: next, overridden: b > 0 };
+      push();
     },
     exportNow: async (o) => {
       await new Promise((r) => setTimeout(r, 300));

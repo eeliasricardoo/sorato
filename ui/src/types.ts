@@ -44,6 +44,7 @@ export interface SoratoState {
   regionEnd?: number;
   candidates: Candidate[];
   seq: SeqState;
+  sync: SyncState;
   tempo: number;
   canUndo: boolean;
   canRedo: boolean;
@@ -64,10 +65,21 @@ export interface ExportResult {
   error: string;
 }
 
+export interface SyncState {
+  mode: 0 | 1 | 2; // off, Speed (pitch follows), Keep pitch (time-stretch)
+  sampleBpm: number; // the tempo used for the sample (detected, or corrected by the user)
+  detectedBpm: number;
+  overridden: boolean;
+  hostBpm: number; // the FL Studio project tempo, 0 when the host gives none
+  stretching: boolean;
+  stretched: boolean;
+}
+
 export interface Meters {
   mask: number; // bit i set = pad i is sounding; bit 16 = the song preview
   playhead: number; // 0..1, or -1 when silent
   step: number; // loop step being played, or -1
+  hostBpm: number; // project tempo from the host, 0 when unknown
 }
 
 export const PREVIEW_BIT = 1 << 16;
@@ -84,6 +96,7 @@ export const emptyState: SoratoState = {
   hasSource: false,
   candidates: [],
   seq: { steps: 16, swing: 0, pattern: Array.from({ length: 16 }, () => Array(16).fill(0)), playing: false },
+  sync: { mode: 0, sampleBpm: 0, detectedBpm: 0, overridden: false, hostBpm: 0, stretching: false, stretched: false },
   tempo: 120,
   canUndo: false,
   canRedo: false,

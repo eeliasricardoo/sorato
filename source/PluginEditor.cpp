@@ -125,6 +125,20 @@ SoratoEditor::SoratoEditor (SoratoProcessor& p)
 
                    done (true);
                })
+               .withNativeFunction ("setSyncMode", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   if (args.size() >= 1)
+                       processor.setSyncMode ((int) args[0]);
+
+                   done (true);
+               })
+               .withNativeFunction ("setSampleBpm", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done)
+               {
+                   if (args.size() >= 1)
+                       processor.setSampleBpm ((double) args[0]);
+
+                   done (true);
+               })
                .withNativeFunction ("undo", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion done)
                {
                    processor.undo();
@@ -296,18 +310,21 @@ void SoratoEditor::timerCallback()
     const auto mask = sampler.getPlayingMask();
     const auto playhead = sampler.getPlayhead();
     const int step = processor.isSequencerRunning() ? processor.getSequencer().getCurrentStep() : -1;
+    const float hostBpm = (float) std::round (processor.getHostBpm() * 10.0) / 10.0f;
 
-    if (mask == lastMask && playhead == lastPlayhead && step == lastStep)
+    if (mask == lastMask && playhead == lastPlayhead && step == lastStep && hostBpm == lastHostBpm)
         return;
 
     lastMask = mask;
     lastPlayhead = playhead;
     lastStep = step;
+    lastHostBpm = hostBpm;
 
     auto* o = new juce::DynamicObject();
     o->setProperty ("mask", (int) mask);
     o->setProperty ("playhead", (double) playhead);
     o->setProperty ("step", step);
+    o->setProperty ("hostBpm", (double) hostBpm);
     web.emitEventIfBrowserIsVisible ("meters", juce::var (o));
 }
 

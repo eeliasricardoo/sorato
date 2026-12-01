@@ -131,7 +131,7 @@ void Sampler::handleTrigger (int pad, bool down, float velocity)
     if (v == nullptr)
         return;
 
-    const double ratio = (current->sampleRate / hostRate) * std::pow (2.0, (double) p.pitch.load() / 12.0);
+    const double ratio = (current->sampleRate / hostRate) * std::pow (2.0, (double) p.pitch.load() / 12.0) * tempoRatio.load();
 
     v->active = true;
     v->releasing = false;

@@ -4,6 +4,7 @@ import type { Meters, SeqState, SoratoState } from '../types';
 import { padColor } from '../theme';
 import { flipPattern } from '../flip';
 import { Button, Segmented } from '../components/Controls';
+import { SyncBar } from '../components/SyncBar';
 import { TopBar } from '../components/TopBar';
 import type { View } from '../components/TopBar';
 
@@ -55,6 +56,7 @@ export function LoopScreen({ state, meters, view, setView, onExport, setSeq }: P
   return (
     <div className="screen loop">
       <TopBar state={state} view={view} setView={setView} onExport={onExport} />
+      <SyncBar state={state} meters={meters} />
 
       <div className="loop-body">
         <section className="panel loop-panel">

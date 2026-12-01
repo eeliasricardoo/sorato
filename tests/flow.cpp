@@ -158,6 +158,77 @@ int main()
         CHECK ((int) field (exported, "files").size() >= assigned + 2, "exported files %d", (int) field (exported, "files").size());
         juce::File (field (exported, "folder").toString()).deleteRecursively();
 
+        // 3c. tempo sync with the host's project tempo
+        struct TestHead : juce::AudioPlayHead
+        {
+            double bpm = 100.0;
+
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo info;
+                info.setBpm (bpm);
+                info.setIsPlaying (false);
+                info.setPpqPosition (0.0);
+                return info;
+            }
+        } head;
+
+        p.setPlayHead (&head);
+        midi.clear();
+        p.processBlock (out, midi);
+
+        auto sync = [&] { return field (p.buildStateVar(), "sync"); };
+        const double sampleBpm = (double) field (sync(), "sampleBpm");
+        std::printf ("sync: sample %.1f BPM, project %.1f BPM\n", sampleBpm, (double) field (sync(), "hostBpm"));
+        CHECK (std::abs ((double) field (sync(), "hostBpm") - 100.0) < 0.2, "the host tempo should reach the UI");
+        CHECK (sampleBpm > 50.0, "the sample needs a tempo to sync from");
+
+        // Speed: the same pad plays in sampleBpm/projectBpm of the time
+        auto padLength = [&]
+        {
+            p.getSampler().postTrigger (0, true, 1.0f);
+            int blocks = 0;
+
+            do { midi.clear(); p.processBlock (out, midi); ++blocks; } while (p.getSampler().getPlayingMask() != 0 && blocks < 4000);
+
+            return blocks * 512;
+        };
+
+        p.setSyncMode (0);
+        midi.clear(); p.processBlock (out, midi);
+        const int plain = padLength();
+        p.setSyncMode (1);
+        midi.clear(); p.processBlock (out, midi);
+        const int sped = padLength();
+        const double expectedRatio = sampleBpm / 100.0;
+        std::printf ("speed sync: %d samples plain, %d synced (expected ratio %.3f)\n", plain, sped, expectedRatio);
+        CHECK (std::abs ((double) sped / plain - expectedRatio) < 0.05, "speed sync ratio %.3f", (double) sped / plain);
+
+        // Keep pitch: a stretched copy is made in the background and the pads follow it
+        const auto chopsBefore = field (p.buildStateVar(), "chops");
+        const double c0 = (double) chopsBefore[0], c1 = (double) chopsBefore[1];
+        p.setSyncMode (2);
+        CHECK (waitFor ([&] { auto s = sync(); return (bool) field (s, "stretched") && ! (bool) field (s, "stretching"); }), "stretched copy never arrived");
+
+        const auto& pad0 = p.getSampler().pads[0];
+        const double stretchedLen = (double) (pad0.end.load() - pad0.start.load());
+        const double expectedLen = (c1 - c0) * 44100.0 * (sampleBpm / 100.0);
+        std::printf ("keep pitch: pad 1 is %.0f samples (expected %.0f)\n", stretchedLen, expectedLen);
+        CHECK (std::abs (stretchedLen - expectedLen) < 80.0, "stretched pad length");
+
+        const auto padState = field (p.buildStateVar(), "pads")[0];
+        CHECK (std::abs (((double) field (padState, "end") - (double) field (padState, "start")) - (c1 - c0)) < 0.01, "the UI keeps the original timeline");
+
+        // fixing a wrong tempo (double time) clears the old copy and makes a new one
+        p.setSampleBpm (sampleBpm * 2.0);
+        CHECK ((double) field (sync(), "sampleBpm") > sampleBpm * 1.9 && (bool) field (sync(), "overridden"), "tempo correction");
+        CHECK (waitFor ([&] { auto s = sync(); return (bool) field (s, "stretched") && ! (bool) field (s, "stretching"); }), "second stretch never arrived");
+        p.setSyncMode (0);
+        CHECK (! (bool) field (sync(), "stretched"), "turning sync off drops the stretched copy");
+        p.setSyncMode (2);
+        CHECK (waitFor ([&] { auto s = sync(); return (bool) field (s, "stretched") && ! (bool) field (s, "stretching"); }), "stretch after toggling");
+        p.setPlayHead (nullptr);
+
         // 4. save the project and restore it into a fresh plugin
         juce::MemoryBlock saved;
         p.getStateInformation (saved);
@@ -174,6 +245,8 @@ int main()
         CHECK (field (r, "chops").size() == field (s, "chops").size(), "restored chops %d vs %d", (int) field (r, "chops").size(), (int) field (s, "chops").size());
         CHECK (field (r, "candidates").size() >= 2, "restored suggestions");
         CHECK ((int) field (r, "seq")["pattern"][0][0] == 1 && (int) field (r, "seq")["pattern"][1][2] == 1, "the loop pattern should be saved with the project");
+        CHECK ((int) field (field (r, "sync"), "mode") == 2, "sync mode should be saved with the project");
+        CHECK ((bool) field (field (r, "sync"), "overridden") && std::abs ((double) field (field (r, "sync"), "sampleBpm") - sampleBpm * 2.0) < 0.2, "the corrected sample tempo should be saved");
 
         // 5. back to the song
         q.backToSong();

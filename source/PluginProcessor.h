@@ -5,6 +5,7 @@
 #include "Exporter.h"
 #include "Sampler.h"
 #include "Sequencer.h"
+#include "Stretcher.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_events/juce_events.h>
@@ -31,6 +32,11 @@ struct JobResult
     double sourceBpm = 0.0;
     bool digMode = false;            // true: show the song and its suggested parts, no chops yet
     double regionStart = 0.0, regionEnd = 0.0;
+
+    // tempo sync "keep pitch": a time-stretched copy of `stretchBase`
+    bool isStretch = false;
+    SampleData::Ptr stretchBase;
+    double stretchFactor = 1.0, stretchTargetBpm = 0.0, stretchBaseBpm = 0.0;
 
     juce::String error;
 };
@@ -98,6 +104,12 @@ public:
     void undo();
     void redo();
 
+    /** Tempo sync: 0 = off, 1 = Speed (pitch follows), 2 = Keep pitch (time-stretch). Follows the host's tempo. */
+    void setSyncMode (int mode);
+    /** Corrects the sample's tempo (e.g. half or double time). 0 = back to the detected tempo. */
+    void setSampleBpm (double bpmValue);
+    double getHostBpm() const noexcept { return hostBpmNow.load(); }
+
     juce::var buildStateVar() const;
     Sampler& getSampler() noexcept { return sampler; }
     Sequencer& getSequencer() noexcept { return sequencer; }
@@ -110,6 +122,11 @@ public:
 private:
     void timerCallback() override;
     void assignPads();
+    double effectiveSampleBpm() const;
+    SampleData::Ptr playingSample() const { return synced != nullptr ? synced : sample; }
+    void updateSync();
+    void clearSynced();
+    void refreshSyncAtomics();
     void applyPadSettingsFrom (const juce::ValueTree& padsTree);
     void restoreFromState (const juce::ValueTree& tree);
     uint64_t nextGeneration() noexcept;
@@ -147,6 +164,17 @@ private:
     double internalPpq = 0.0;
     bool wasRunning = false;
     double sampleRateHz = 44100.0;
+
+    // tempo sync
+    int syncMode = 0;
+    double sampleBpmOverride = 0.0, pendingOverride = -1.0;
+    SampleData::Ptr synced;   // time-stretched copy of `sample` for "Keep pitch"
+    double syncScale = 1.0, syncedForBpm = 0.0, syncedBaseBpm = 0.0;
+    bool stretching = false;
+    uint64_t stretchGeneration = 0;
+    std::atomic<int> syncModeA { 0 };
+    std::atomic<double> sampleBpmA { 0.0 };
+    std::atomic<double> hostBpmNow { 0.0 };
 
     // Message-thread state describing what is loaded.
     SampleData::Ptr sample;            // what the sampler plays now

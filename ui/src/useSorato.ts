@@ -6,7 +6,7 @@ import { emptyState } from './types';
 /** Keeps the UI in sync with the plugin: full state when something is loaded or re-chopped, small meters 30x per second. */
 export function useSorato() {
   const [state, setState] = useState<SoratoState>(emptyState);
-  const [meters, setMeters] = useState<Meters>({ mask: 0, playhead: -1, step: -1 });
+  const [meters, setMeters] = useState<Meters>({ mask: 0, playhead: -1, step: -1, hostBpm: 0 });
 
   useEffect(() => {
     let alive = true;

@@ -190,3 +190,10 @@ input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 12p
 .modal-title { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 2px; }
 .modal-list { display: flex; flex-direction: column; gap: 6px; }
 .banner.success { border-left-color: var(--success, #46b95a); }
+
+/* tempo sync */
+.syncbar { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; padding: 0 20px 10px; flex: none; }
+.syncbar .row { gap: 6px; }
+.syncbar .btn { padding: 4px 8px; }
+.bpm { font-size: 12px; font-variant-numeric: tabular-nums; }
+.sync-status { color: var(--text-2); }

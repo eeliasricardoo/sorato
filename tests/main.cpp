@@ -4,6 +4,7 @@
 #include "Exporter.h"
 #include "SampleLoader.h"
 #include "Sequencer.h"
+#include "Stretcher.h"
 #include "Sampler.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -411,6 +412,131 @@ int main (int argc, char** argv)
             CHECK (std::abs (out.getSample (0, 0)) > 0.0f || sampler->getPlayingMask() != 0, "jump to a step should still play it");
             CHECK (seq.getCurrentStep() == 0, "current step %d", seq.getCurrentStep());
         }
+    }
+
+    // ---- tempo sync: time-stretch keeps the beats where they should be and the pitch where it was -----------
+    {
+        // 4 s of clicks at 4 per second: a noise burst every 12000 samples at 48 kHz
+        SampleData::Ptr clicks (new SampleData());
+        clicks->audio.setSize (2, 48000 * 4);
+        clicks->audio.clear();
+        clicks->sampleRate = 48000.0;
+        juce::Random rng (7);
+
+        for (int k = 0; k < 16; ++k)
+            for (int i = 0; i < 300; ++i)
+                for (int c = 0; c < 2; ++c)
+                    clicks->audio.setSample (c, k * 12000 + i, (rng.nextFloat() * 2.0f - 1.0f) * 0.9f);
+
+        auto clickOnsets = [] (const SampleData& s)
+        {
+            std::vector<int> found;
+            int quiet = 100000;
+
+            for (int i = 0; i < s.audio.getNumSamples(); ++i)
+            {
+                if (std::abs (s.audio.getSample (0, i)) > 0.15f)
+                {
+                    if (quiet > 2500)
+                        found.push_back (i);
+
+                    quiet = 0;
+                }
+                else
+                {
+                    ++quiet;
+                }
+            }
+
+            return found;
+        };
+
+        for (double factor : { 0.6, 1.0, 1.4 })
+        {
+            const auto out = stretchSample (*clicks, factor);
+            CHECK (out != nullptr, "stretch returned nothing for %.2f", factor);
+
+            if (out == nullptr)
+                continue;
+
+            const auto on = clickOnsets (*out);
+            std::printf ("stretch x%.2f: length %d (expected %d), %d clicks, first at %d\n", factor, (int) out->numSamples(), (int) std::llround (192000 * factor), (int) on.size(), on.empty() ? -1 : on[0]);
+            CHECK (std::abs ((double) out->numSamples() - 192000.0 * factor) < 2.0, "length");
+            CHECK (on.size() >= 14, "clicks survive the stretch: %d", (int) on.size());
+
+            // every click lands where the stretched timeline says (within 15 ms)
+            bool aligned = on.size() >= 14;
+
+            for (size_t k = 0; k < on.size() && k < 15 && aligned; ++k)
+                aligned = std::abs ((double) on[k] - (double) k * 12000.0 * factor) < 720.0;
+
+            CHECK (aligned, "clicks are not where the stretched timeline puts them (x%.2f)", factor);
+        }
+
+        // a steady tone keeps its pitch: count zero crossings per second before and after
+        SampleData::Ptr tone (new SampleData());
+        tone->audio.setSize (2, 48000 * 2);
+        tone->sampleRate = 48000.0;
+
+        for (int i = 0; i < tone->audio.getNumSamples(); ++i)
+            for (int c = 0; c < 2; ++c)
+                tone->audio.setSample (c, i, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 440.0 * i / 48000.0));
+
+        auto crossingsPerSecond = [] (const SampleData& s)
+        {
+            int n = 0;
+            const int from = s.audio.getNumSamples() / 4, to = s.audio.getNumSamples() * 3 / 4;
+
+            for (int i = from + 1; i < to; ++i)
+                if ((s.audio.getSample (0, i - 1) <= 0.0f) != (s.audio.getSample (0, i) <= 0.0f))
+                    ++n;
+
+            return n / ((double) (to - from) / s.sampleRate);
+        };
+
+        const auto slowTone = stretchSample (*tone, 1.5);
+        const double hz = slowTone != nullptr ? crossingsPerSecond (*slowTone) / 2.0 : 0.0;
+        CHECK (std::abs (hz - 440.0) < 6.0, "pitch after stretch %.1f Hz", hz);
+
+        // a tempo change in the other direction and out-of-range requests are clamped, never a crash
+        const auto clamped = stretchSample (*tone, 9.0);
+        CHECK (clamped != nullptr && std::abs ((double) clamped->numSamples() / tone->numSamples() - maxStretchFactor) < 0.01, "factor should clamp to the maximum");
+    }
+
+    // ---- the sampler can play at a tempo ratio (varispeed sync) ------------------------------------------------
+    {
+        SampleData::Ptr ramp (new SampleData());
+        ramp->audio.setSize (2, 48000);
+        ramp->sampleRate = 48000.0;
+
+        for (int i = 0; i < 48000; ++i)
+            for (int c = 0; c < 2; ++c)
+                ramp->audio.setSample (c, i, 0.5f);
+
+        auto lengthOfPlay = [&] (double ratio)
+        {
+            Sampler s;
+            s.prepare (48000.0);
+            s.setSample (ramp);
+            s.pads[0].start.store (0);
+            s.pads[0].end.store (48000);
+            s.pads[0].assigned.store (true);
+            s.setTempoRatio (ratio);
+            s.postTrigger (0, true, 1.0f);
+
+            juce::AudioBuffer<float> out (2, 512);
+            juce::MidiBuffer noMidi;
+            int blocks = 0;
+
+            do { s.process (out, noMidi); ++blocks; } while (s.getPlayingMask() != 0 && blocks < 1000);
+
+            return blocks * 512;
+        };
+
+        const int normal = lengthOfPlay (1.0), faster = lengthOfPlay (2.0), slower = lengthOfPlay (0.5);
+        std::printf ("varispeed lengths: x1 %d, x2 %d, x0.5 %d\n", normal, faster, slower);
+        CHECK (std::abs (faster - normal / 2) < 1100, "ratio 2 should play in half the time");
+        CHECK (std::abs (slower - normal * 2) < 1100, "ratio 0.5 should play in double the time");
     }
 
     // ---- export: chops, MIDI clip, rendered loop ------------------------------------------------------------

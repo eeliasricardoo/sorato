@@ -17,7 +17,7 @@ class AnalysisWorker : public juce::Thread
 public:
     struct Job
     {
-        enum class Kind { file, demoLoop, demoSong, rechop, region };
+        enum class Kind { file, demoLoop, demoSong, rechop, region, stretch };
 
         Kind kind = Kind::demoLoop;
         juce::File file;
@@ -28,6 +28,7 @@ public:
         bool hasRegion = false;          // after loading a long song, go straight to this part of it
         double regionStart = 0.0, regionEnd = 0.0;
         uint64_t generation = 0;
+        double stretchFactor = 1.0, stretchTargetBpm = 0.0, stretchBaseBpm = 0.0;   // for Kind::stretch
     };
 
     explicit AnalysisWorker (juce::WeakReference<SoratoProcessor> o)
@@ -47,8 +48,18 @@ public:
     {
         {
             const juce::ScopedLock sl (lock);
-            pending = std::move (job);
-            hasPending = true;
+
+            // a stretch must never replace a load that has not started yet, so it has its own slot
+            if (job.kind == Job::Kind::stretch)
+            {
+                pendingStretch = std::move (job);
+                hasPendingStretch = true;
+            }
+            else
+            {
+                pending = std::move (job);
+                hasPending = true;
+            }
         }
 
         notify();
@@ -68,6 +79,12 @@ public:
                 {
                     job = std::move (pending);
                     hasPending = false;
+                    gotJob = true;
+                }
+                else if (hasPendingStretch)
+                {
+                    job = std::move (pendingStretch);
+                    hasPendingStretch = false;
                     gotJob = true;
                 }
             }
@@ -104,6 +121,21 @@ private:
     {
         JobResult r;
         r.generation = job.generation;
+
+        if (job.kind == Job::Kind::stretch)
+        {
+            r.isStretch = true;
+            r.keepSource = true;
+            r.stretchBase = job.existing;
+            r.stretchFactor = job.stretchFactor;
+            r.stretchTargetBpm = job.stretchTargetBpm;
+            r.stretchBaseBpm = job.stretchBaseBpm;
+
+            if (job.existing != nullptr)
+                r.data = stretchSample (*job.existing, job.stretchFactor);
+
+            return r;
+        }
 
         if (job.kind == Job::Kind::rechop)
         {
@@ -179,8 +211,8 @@ private:
 
     juce::WeakReference<SoratoProcessor> owner;
     juce::CriticalSection lock;
-    Job pending;
-    bool hasPending = false;
+    Job pending, pendingStretch;
+    bool hasPending = false, hasPendingStretch = false;
 };
 
 //==============================================================================
@@ -213,6 +245,7 @@ SoratoProcessor::~SoratoProcessor()
 void SoratoProcessor::timerCallback()
 {
     sampler.collectGarbage();
+    updateSync();   // the host's tempo may have changed
 }
 
 //==============================================================================  audio
@@ -254,6 +287,17 @@ void SoratoProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
                 hostPpq = *p;
         }
     }
+
+    hostBpmNow.store (hostBpm);
+
+    // "Speed" tempo sync: play pads faster or slower so the sample runs at the project's tempo (pitch follows)
+    double ratio = 1.0;
+
+    if (syncModeA.load() == 1 && hostBpm > 0.0)
+        if (const double sb = sampleBpmA.load(); sb > 0.0)
+            ratio = hostBpm / sb;
+
+    sampler.setTempoRatio (ratio);
 
     const double tempo = hostBpm > 0.0 ? hostBpm : fallbackBpm.load();
     const int n = buffer.getNumSamples();
@@ -419,6 +463,24 @@ void SoratoProcessor::rechop (int maxChops, float sensitivity)
 
 void SoratoProcessor::applyResult (JobResult&& r)
 {
+    if (r.isStretch)
+    {
+        stretching = false;
+
+        if (r.generation == stretchGeneration && r.data != nullptr && r.stretchBase == sample && syncMode == 2 && ! digMode)
+        {
+            synced = r.data;
+            syncScale = r.stretchFactor;
+            syncedForBpm = r.stretchTargetBpm;
+            syncedBaseBpm = r.stretchBaseBpm;
+            sampler.setSample (synced);
+            assignPads();
+            sendChangeMessage();
+        }
+
+        return;
+    }
+
     if (r.generation != generation)
         return;   // an even newer request is on its way
 
@@ -449,10 +511,22 @@ void SoratoProcessor::applyResult (JobResult&& r)
         redoStack.clear();
     }
 
+    const bool newSound = sample != r.data;
+
     sample = r.data;
     digMode = r.digMode;
     regionStart = r.regionStart;
     regionEnd = r.regionEnd;
+
+    if (newSound)
+    {
+        synced = nullptr;   // a stretched copy belongs to the old sound
+        syncScale = 1.0;
+        stretching = false;
+        sampleBpmOverride = pendingOverride >= 0.0 ? pendingOverride : 0.0;   // a tempo correction belongs to one sound
+        pendingOverride = -1.0;
+    }
+
     sampler.setSample (sample);
 
     peaks = std::move (r.analysis.peaks);
@@ -462,23 +536,28 @@ void SoratoProcessor::applyResult (JobResult&& r)
     fallbackBpm.store (bpm > 0.0 ? bpm : (sourceBpm > 0.0 ? sourceBpm : 120.0));
 
     assignPads();
+    refreshSyncAtomics();
+    updateSync();
     sendChangeMessage();
 }
 
 void SoratoProcessor::assignPads()
 {
-    const int64_t total = sample != nullptr ? sample->numSamples() : 0;
-    const double sr = sample != nullptr ? sample->sampleRate : 44100.0;
+    // the pads index the sound that is actually playing: the stretched copy when tempo sync made one
+    const auto playing = playingSample();
+    const double scale = synced != nullptr ? syncScale : 1.0;
+    const int64_t total = playing != nullptr ? playing->numSamples() : 0;
+    const double sr = playing != nullptr ? playing->sampleRate : 44100.0;
     const int count = (int) chopStarts.size();
 
     for (int i = 0; i < numPads; ++i)
     {
         auto& p = sampler.pads[i];
 
-        if (sample != nullptr && i < count)
+        if (playing != nullptr && i < count)
         {
-            const auto s = (int64_t) std::llround (chopStarts[(size_t) i] * sr);
-            const auto e = i + 1 < count ? (int64_t) std::llround (chopStarts[(size_t) i + 1] * sr) : total;
+            const auto s = (int64_t) std::llround (chopStarts[(size_t) i] * scale * sr);
+            const auto e = i + 1 < count ? (int64_t) std::llround (chopStarts[(size_t) i + 1] * scale * sr) : total;
 
             p.start.store (juce::jlimit<int64_t> (0, total, s));
             p.end.store (juce::jlimit<int64_t> (0, total, e));
@@ -591,13 +670,15 @@ juce::var SoratoProcessor::exportNow (const juce::var& options)
     o.chops = ! options.hasProperty ("chops") || (bool) options["chops"];
     o.loopMidi = ! options.hasProperty ("loopMidi") || (bool) options["loopMidi"];
     o.loopAudio = ! options.hasProperty ("loopAudio") || (bool) options["loopAudio"];
-    o.bpm = bpm > 0.0 ? bpm : fallbackBpm.load();
+    const double host = hostBpmNow.load();
+    o.bpm = (syncMode != 0 && host > 0.0) ? host : (bpm > 0.0 ? bpm : fallbackBpm.load());
 
     const auto baseName = juce::File::createLegalFileName (sample->name.upToLastOccurrenceOf (".", false, false));
     const auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
                             .getChildFile ("Sorato").getChildFile (baseName.isEmpty() ? juce::String ("Sorato export") : baseName);
 
-    const auto r = exportProject (sample, sampler, sequencer, o, folder);
+    // export what you hear: the stretched copy when tempo sync made one (the pads index that sound)
+    const auto r = exportProject (playingSample(), sampler, sequencer, o, folder);
 
     result->setProperty ("ok", r.error.isEmpty());
     result->setProperty ("folder", r.folder.getFullPathName());
@@ -691,6 +772,89 @@ void SoratoProcessor::redo()
     sendChangeMessage();
 }
 
+//==============================================================================  tempo sync
+
+double SoratoProcessor::effectiveSampleBpm() const
+{
+    return sampleBpmOverride > 0.0 ? sampleBpmOverride : bpm;
+}
+
+void SoratoProcessor::refreshSyncAtomics()
+{
+    syncModeA.store (syncMode);
+    sampleBpmA.store (effectiveSampleBpm());
+}
+
+void SoratoProcessor::clearSynced()
+{
+    if (synced == nullptr)
+        return;
+
+    synced = nullptr;
+    syncScale = 1.0;
+    syncedForBpm = 0.0;
+    sampler.setSample (sample);
+    assignPads();
+    sendChangeMessage();
+}
+
+void SoratoProcessor::setSyncMode (int mode)
+{
+    syncMode = juce::jlimit (0, 2, mode);
+
+    if (syncMode != 2)
+        clearSynced();
+
+    refreshSyncAtomics();
+    updateSync();
+    sendChangeMessage();
+}
+
+void SoratoProcessor::setSampleBpm (double bpmValue)
+{
+    sampleBpmOverride = bpmValue > 0.0 ? juce::jlimit (40.0, 260.0, bpmValue) : 0.0;
+    clearSynced();   // the stretched copy was made for the old tempo
+    refreshSyncAtomics();
+    updateSync();
+    sendChangeMessage();
+}
+
+/** "Keep pitch": when the host's tempo differs from the sample's, make a time-stretched copy in the background. */
+void SoratoProcessor::updateSync()
+{
+    if (syncMode != 2 || sample == nullptr || digMode || stretching)
+        return;
+
+    const double host = hostBpmNow.load();
+    const double base = effectiveSampleBpm();
+
+    if (host <= 0.0 || base <= 0.0)
+        return;
+
+    const double factor = juce::jlimit (minStretchFactor, maxStretchFactor, base / host);
+
+    if (std::abs (factor - 1.0) < 0.002)
+    {
+        clearSynced();   // already at the project's tempo
+        return;
+    }
+
+    if (synced != nullptr && std::abs (syncedForBpm - host) < 0.05 && std::abs (syncedBaseBpm - base) < 0.01)
+        return;   // up to date
+
+    stretching = true;
+
+    AnalysisWorker::Job job;
+    job.kind = AnalysisWorker::Job::Kind::stretch;
+    job.existing = sample;
+    job.stretchFactor = factor;
+    job.stretchTargetBpm = host;
+    job.stretchBaseBpm = base;
+    job.generation = ++stretchGeneration;
+    worker->submit (std::move (job));
+    sendChangeMessage();
+}
+
 void SoratoProcessor::triggerPad (int index, bool down, float velocity)
 {
     if (index < 0 || index >= numPads)
@@ -770,6 +934,7 @@ juce::var SoratoProcessor::buildStateVar() const
 
     juce::Array<juce::var> padArray;
     const double sr = sample != nullptr ? sample->sampleRate : 44100.0;
+    const double padScale = synced != nullptr ? syncScale : 1.0;   // pads index the stretched copy; the UI talks in the original timeline
 
     for (int i = 0; i < numPads; ++i)
     {
@@ -777,8 +942,8 @@ juce::var SoratoProcessor::buildStateVar() const
         auto* po = new juce::DynamicObject();
         po->setProperty ("index", i);
         po->setProperty ("assigned", p.assigned.load());
-        po->setProperty ("start", (double) p.start.load() / sr);
-        po->setProperty ("end", (double) p.end.load() / sr);
+        po->setProperty ("start", (double) p.start.load() / (sr * padScale));
+        po->setProperty ("end", (double) p.end.load() / (sr * padScale));
         po->setProperty ("mode", p.mode.load());
         po->setProperty ("pitch", (double) p.pitch.load());
         po->setProperty ("gain", (double) p.gain.load());
@@ -809,6 +974,16 @@ juce::var SoratoProcessor::buildStateVar() const
     so->setProperty ("playing", internalPlaying.load());
     o->setProperty ("seq", juce::var (so));
     o->setProperty ("tempo", std::round (fallbackBpm.load() * 10.0) / 10.0);
+
+    auto* sy = new juce::DynamicObject();
+    sy->setProperty ("mode", syncMode);
+    sy->setProperty ("sampleBpm", std::round (effectiveSampleBpm() * 10.0) / 10.0);
+    sy->setProperty ("detectedBpm", std::round (bpm * 10.0) / 10.0);
+    sy->setProperty ("overridden", sampleBpmOverride > 0.0);
+    sy->setProperty ("hostBpm", std::round (hostBpmNow.load() * 10.0) / 10.0);
+    sy->setProperty ("stretching", stretching);
+    sy->setProperty ("stretched", synced != nullptr);
+    o->setProperty ("sync", juce::var (sy));
     o->setProperty ("canUndo", ! undoStack.empty());
     o->setProperty ("canRedo", ! redoStack.empty());
     return state;
@@ -871,6 +1046,8 @@ void SoratoProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     tree.setProperty ("seqRows", rowStrings.joinIntoString (","), nullptr);
     tree.setProperty ("seqSteps", sequencer.getSteps(), nullptr);
+    tree.setProperty ("syncMode", syncMode, nullptr);
+    tree.setProperty ("sampleBpmOverride", sampleBpmOverride, nullptr);
     tree.setProperty ("seqSwing", (double) sequencer.getSwing(), nullptr);
 
     tree.appendChild (apvts.copyState(), nullptr);
@@ -925,6 +1102,10 @@ void SoratoProcessor::restoreFromState (const juce::ValueTree& tree)
         if (tree.hasProperty ("seqSwing"))
             sequencer.setSwing ((float) (double) tree["seqSwing"]);
     }
+
+    syncMode = juce::jlimit (0, 2, (int) tree.getProperty ("syncMode", 0));
+    pendingOverride = (double) tree.getProperty ("sampleBpmOverride", 0.0);
+    refreshSyncAtomics();
 
     lastSettings.maxChops = juce::jlimit (1, numPads, (int) tree.getProperty ("maxChops", 8));
     lastSettings.sensitivity = juce::jlimit (0.0f, 1.0f, (float) (double) tree.getProperty ("sensitivity", 0.5));
