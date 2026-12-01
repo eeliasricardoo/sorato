@@ -233,7 +233,7 @@ SoratoProcessor::SoratoProcessor()
 {
     gainParam = apvts.getRawParameterValue ("gain");
     worker = std::make_unique<AnalysisWorker> (juce::WeakReference<SoratoProcessor> (this));
-    startTimer (1000);
+    startTimer (250);
 }
 
 SoratoProcessor::~SoratoProcessor()
@@ -246,6 +246,7 @@ void SoratoProcessor::timerCallback()
 {
     sampler.collectGarbage();
     updateSync();   // the host's tempo may have changed
+    updateRenders();
 }
 
 //==============================================================================  audio
@@ -632,6 +633,12 @@ void SoratoProcessor::setPad (int index, const juce::var& settings)
 
     if (settings.hasProperty ("favorite"))
         p.favorite.store ((bool) settings["favorite"]);
+
+    if (settings.hasProperty ("timePct"))
+        p.timePct.store (juce::jlimit (50.0f, 200.0f, (float) (double) settings["timePct"]));
+
+    if (settings.hasProperty ("keyShift"))
+        p.keyShift.store (juce::jlimit (-12, 12, (int) settings["keyShift"]));
 }
 
 //==============================================================================  loop pattern, export, undo
@@ -723,9 +730,12 @@ SoratoProcessor::Snapshot SoratoProcessor::takeSnapshot() const
         s.release[i] = sampler.pads[i].releaseMs.load();
         s.reverse[i] = sampler.pads[i].reverse.load();
         s.favorite[i] = sampler.pads[i].favorite.load();
+        s.timePct[i] = sampler.pads[i].timePct.load();
+        s.keyShift[i] = sampler.pads[i].keyShift.load();
         s.rows[i] = sequencer.getRow (i);
     }
 
+    s.globalKey = sampler.getGlobalKey();
     s.steps = sequencer.getSteps();
     s.swing = sequencer.getSwing();
     return s;
@@ -745,9 +755,12 @@ void SoratoProcessor::applySnapshot (const Snapshot& s)
         sampler.pads[i].releaseMs.store (s.release[i]);
         sampler.pads[i].reverse.store (s.reverse[i]);
         sampler.pads[i].favorite.store (s.favorite[i]);
+        sampler.pads[i].timePct.store (s.timePct[i] > 0.0f ? s.timePct[i] : 100.0f);
+        sampler.pads[i].keyShift.store (s.keyShift[i]);
         sequencer.setRow (i, s.rows[i]);
     }
 
+    sampler.setGlobalKey (s.globalKey);
     sequencer.setSteps (s.steps);
     sequencer.setSwing (s.swing);
     assignPads();
@@ -820,6 +833,50 @@ void SoratoProcessor::clearSynced()
     syncedForBpm = 0.0;
     sampler.setSample (sample);
     assignPads();
+    sendChangeMessage();
+}
+
+void SoratoProcessor::updateRenders()
+{
+    for (int pad = 0; pad < numPads; ++pad)
+    {
+        if ((renderPending.load() & (1u << pad)) != 0)
+            continue;
+
+        int64_t start = 0, end = 0;
+        double speed = 100.0, semis = 0.0;
+
+        if (! sampler.needsRender (pad, start, end, speed, semis))
+            continue;
+
+        auto from = sampler.getOwner();
+        renderPending.fetch_or (1u << pad);
+
+        renderPool.addJob ([weak = juce::WeakReference<SoratoProcessor> (this), pad, from, start, end, speed, semis]
+        {
+            auto result = renderSlice (*from, start, end, speed, semis);
+
+            juce::MessageManager::callAsync ([weak, pad, from, result]
+            {
+                if (auto* self = weak.get())
+                    self->finishRender (pad, from, result);
+            });
+        });
+    }
+}
+
+void SoratoProcessor::finishRender (int pad, SampleData::Ptr from, SampleData::Ptr result)
+{
+    renderPending.fetch_and (~(1u << pad));
+
+    if (result != nullptr && sampler.getOwner() == from)
+        sampler.setRendered (pad, result);
+}
+
+void SoratoProcessor::setKeyShift (int semitones)
+{
+    pushUndo ("key");
+    sampler.setGlobalKey (semitones);
     sendChangeMessage();
 }
 
@@ -983,6 +1040,8 @@ juce::var SoratoProcessor::buildStateVar() const
         po->setProperty ("release", (double) p.releaseMs.load());
         po->setProperty ("reverse", p.reverse.load());
         po->setProperty ("favorite", p.favorite.load());
+        po->setProperty ("timePct", (double) p.timePct.load());
+        po->setProperty ("keyShift", p.keyShift.load());
         padArray.add (juce::var (po));
     }
 
@@ -1033,6 +1092,7 @@ juce::var SoratoProcessor::buildStateVar() const
         ko->setProperty ("tonic", keyCache.tonic);
         ko->setProperty ("minor", keyCache.minor);
         ko->setProperty ("confidence", (double) keyCache.confidence);
+        ko->setProperty ("shift", sampler.getGlobalKey());
         o->setProperty ("key", juce::var (ko));
     }
 
@@ -1091,6 +1151,8 @@ void SoratoProcessor::getStateInformation (juce::MemoryBlock& destData)
         pt.setProperty ("release", (double) p.releaseMs.load(), nullptr);
         pt.setProperty ("reverse", p.reverse.load(), nullptr);
         pt.setProperty ("favorite", p.favorite.load(), nullptr);
+        pt.setProperty ("timePct", (double) p.timePct.load(), nullptr);
+        pt.setProperty ("keyShift", p.keyShift.load(), nullptr);
         padsTree.appendChild (pt, nullptr);
     }
 
@@ -1106,6 +1168,7 @@ void SoratoProcessor::getStateInformation (juce::MemoryBlock& destData)
     tree.setProperty ("seqSteps", sequencer.getSteps(), nullptr);
     tree.setProperty ("syncMode", syncMode, nullptr);
     tree.setProperty ("mono", sampler.isMono(), nullptr);
+    tree.setProperty ("globalKey", sampler.getGlobalKey(), nullptr);
     tree.setProperty ("sampleBpmOverride", sampleBpmOverride, nullptr);
     tree.setProperty ("seqSwing", (double) sequencer.getSwing(), nullptr);
 
@@ -1144,6 +1207,8 @@ void SoratoProcessor::applyPadSettingsFrom (const juce::ValueTree& padsTree)
         p.releaseMs.store ((float) (double) pt.getProperty ("release", 8.0));
         p.reverse.store ((bool) pt.getProperty ("reverse", false));
         p.favorite.store ((bool) pt.getProperty ("favorite", false));
+        p.timePct.store ((float) (double) pt.getProperty ("timePct", 100.0));
+        p.keyShift.store ((int) pt.getProperty ("keyShift", 0));
     }
 }
 
@@ -1169,6 +1234,7 @@ void SoratoProcessor::restoreFromState (const juce::ValueTree& tree)
 
     syncMode = juce::jlimit (0, 2, (int) tree.getProperty ("syncMode", 0));
     sampler.setMono ((bool) tree.getProperty ("mono", false));
+    sampler.setGlobalKey ((int) tree.getProperty ("globalKey", 0));
     pendingOverride = (double) tree.getProperty ("sampleBpmOverride", 0.0);
     refreshSyncAtomics();
 

@@ -75,9 +75,14 @@ export function MainScreen({ state, meters, view, setView, onExport, selected, s
                 {(meters.mask & PREVIEW_BIT) !== 0 ? '■ Stop' : '▶ Play sample'}
               </Toggle>
               <Segmented items={VOICES} value={state.mono ? 1 : 0} onChange={(v) => backend.setMono(v === 1)} />
+              <div className="row-tools">
+                <Button kind="ghost" onClick={() => backend.setKeyShift(Math.max(-12, state.key.shift - 1))}>−</Button>
+                <Button kind="ghost" onClick={() => backend.setKeyShift(Math.min(12, state.key.shift + 1))}>+</Button>
+              </div>
               {state.key.name && (
                 <span className="key-chip" title={`Detected key (${Math.round(state.key.confidence * 100)}% sure)`}>
                   <span className="caption">Key</span> {state.key.name}
+                  {state.key.shift !== 0 && <span className="caption">({state.key.shift > 0 ? '+' : ''}{state.key.shift})</span>}
                 </span>
               )}
             </div>
@@ -140,12 +145,16 @@ export function MainScreen({ state, meters, view, setView, onExport, selected, s
                 <Knob label="Filter" value={pad.filter} min={-1} max={1} def={0} bipolar format={(v) => (Math.abs(v) < 0.02 ? 'off' : v < 0 ? `LP ${Math.round(-v * 100)}` : `HP ${Math.round(v * 100)}`)} onChange={(filter) => patchPad(selected, { filter })} />
                 <Knob label="Attack" value={pad.attack} min={0.5} max={500} def={2} format={(v) => (v < 10 ? `${v.toFixed(1)} ms` : `${Math.round(v)} ms`)} onChange={(attack) => patchPad(selected, { attack })} />
                 <Knob label="Release" value={pad.release} min={1} max={2000} def={8} format={(v) => (v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1)} s`)} onChange={(release) => patchPad(selected, { release })} />
-                <Knob label="Pitch" value={pad.pitch} min={-12} max={12} def={0} bipolar format={(v) => `${v > 0 ? '+' : ''}${Math.round(v)} st`} onChange={(pitch) => patchPad(selected, { pitch: Math.round(pitch) })} />
+                <Knob label="Key shift" value={pad.keyShift} min={-12} max={12} def={0} bipolar format={(v) => `${v > 0 ? '+' : ''}${Math.round(v)} st`} onChange={(keyShift) => patchPad(selected, { keyShift: Math.round(keyShift) })} />
+                <Knob label="Stretch" value={pad.timePct} min={50} max={200} def={100} bipolar format={(v) => `${Math.round(v)}%`} onChange={(timePct) => patchPad(selected, { timePct: Math.round(timePct) })} />
+                <Knob label="Tape" value={pad.pitch} min={-12} max={12} def={0} bipolar format={(v) => `${v > 0 ? '+' : ''}${Math.round(v)} st`} onChange={(pitch) => patchPad(selected, { pitch: Math.round(pitch) })} />
               </div>
               <div className="row-tools">
                 <Toggle on={pad.reverse} onChange={(reverse) => patchPad(selected, { reverse })}>
                   Reverse
                 </Toggle>
+                <Button kind="ghost" onClick={() => patchPad(selected, { timePct: Math.max(50, pad.timePct / 2) })}>½</Button>
+                <Button kind="ghost" onClick={() => patchPad(selected, { timePct: Math.min(200, pad.timePct * 2) })}>×2</Button>
               </div>
               <p className="hint">
                 <strong>Hit</strong> plays the whole chop. <strong>Hold</strong> plays while you hold the key. <strong>Loop</strong> repeats it.

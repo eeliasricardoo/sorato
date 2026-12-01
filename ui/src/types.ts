@@ -13,15 +13,18 @@ export interface PadState {
   release: number; // ms
   reverse: boolean;
   favorite: boolean;
+  timePct: number; // speed %, 50..200, pitch kept
+  keyShift: number; // semitones, length kept
 }
 
-export type PadPatch = Partial<Pick<PadState, 'mode' | 'pitch' | 'gain' | 'filter' | 'attack' | 'release' | 'reverse' | 'favorite'>>;
+export type PadPatch = Partial<Pick<PadState, 'mode' | 'pitch' | 'gain' | 'filter' | 'attack' | 'release' | 'reverse' | 'favorite' | 'timePct' | 'keyShift'>>;
 
 export interface KeyState {
   name: string; // "A minor", or empty when unknown
   tonic: number;
   minor: boolean;
   confidence: number;
+  shift: number; // whole-sample key shift in semitones
 }
 
 /** A part of a song that Sorato suggests sampling. */
@@ -116,7 +119,7 @@ export const emptyState: SoratoState = {
   tempo: 120,
   canUndo: false,
   mono: false,
-  key: { name: '', tonic: -1, minor: false, confidence: 0 },
+  key: { name: '', tonic: -1, minor: false, confidence: 0, shift: 0 },
   canRedo: false,
   pads: Array.from({ length: 16 }, (_, index) => ({
     index,
@@ -131,5 +134,7 @@ export const emptyState: SoratoState = {
     release: 8,
     reverse: false,
     favorite: false,
+    timePct: 100,
+    keyShift: 0,
   })),
 };

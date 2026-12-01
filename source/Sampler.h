@@ -21,6 +21,8 @@ struct PadSettings
     std::atomic<float>   releaseMs { 8.0f };
     std::atomic<bool>    reverse   { false };
     std::atomic<bool>    favorite  { false };   // UI only
+    std::atomic<float>   timePct   { 100.0f };  // speed, 50..200 %, pitch kept
+    std::atomic<int>     keyShift  { 0 };       // semitones, length kept
 };
 
 /** The sample player: 16 pads, 32 voices. process() is real-time safe (no allocation, no locks). */
@@ -46,6 +48,14 @@ public:
     void schedule (int pad, bool down, float velocity, int samplePosition) noexcept;
 
     /** Mono: a new pad cuts every other one. Poly: pads play together. */
+    /** Shifts the key of every pad (semitones), on top of each pad's own Key Shift. */
+    void setGlobalKey (int semitones) noexcept   { globalKey.store (juce::jlimit (-12, 12, semitones)); }
+    int  getGlobalKey() const noexcept           { return globalKey.load(); }
+
+    /** Message thread. Does pad `pad` need a time-stretched / key-shifted copy that does not exist yet? */
+    bool needsRender (int pad, int64_t& start, int64_t& end, double& speedPercent, double& semitones) const;
+    void setRendered (int pad, SampleData::Ptr data);
+
     void setMono (bool m) noexcept               { mono.store (m); }
     bool isMono() const noexcept                 { return mono.load(); }
 
@@ -53,6 +63,8 @@ public:
 
     /** Plays every new pad faster (>1) or slower (<1), pitch following: "Speed" tempo sync. */
     void setTempoRatio (double ratio) noexcept   { tempoRatio.store (juce::jlimit (0.25, 4.0, ratio)); }
+
+    SampleData::Ptr getOwner() const            { return owner; }
 
     uint32_t getPlayingMask() const noexcept     { return playingMask.load(); }
     float    getPlayhead() const noexcept        { return playhead.load(); }   // 0..1, or -1 when silent
@@ -71,6 +83,7 @@ private:
         double  pos = 0.0, inc = 1.0;
         int64_t start = 0, end = 0;
         float   gain = 1.0f, env = 0.0f;
+        const SampleData* src = nullptr;
         bool    reverse = false;
         float   atkStep = 0.01f, relStep = 0.005f;
         float   fa1 = 0, fa2 = 0, fa3 = 0, fk = 0;   // filter coefficients
@@ -112,6 +125,9 @@ private:
     std::atomic<float>    masterGain { 1.0f };
     std::atomic<double>   tempoRatio { 1.0 };
     std::atomic<bool>     mono { false };
+    std::atomic<int>      globalKey { 0 };
+    std::atomic<const SampleData*> rendered[numPads] = {};
+    SampleData::Ptr renderedOwner[numPads];
     std::atomic<uint32_t> playingMask { 0 };
     std::atomic<float>    playhead { -1.0f };
 

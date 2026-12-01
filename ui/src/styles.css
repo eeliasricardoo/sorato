@@ -206,7 +206,7 @@ input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 12p
 .knob-hand { stroke: var(--text); stroke-width: 2; stroke-linecap: round; }
 .knob-value-text { font-size: 11px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
 .knob-label { font-size: 10px; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.06em; }
-.knobs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 0; justify-items: center; }
+.knobs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 0; justify-items: center; }
 .toggle { height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--overlay); background: transparent; color: var(--text-2); font-size: 11px; font-weight: 600; cursor: pointer; }
 .toggle:hover { color: var(--text); }
 .toggle.on { background: var(--text); color: var(--bg, #1a1a1a); border-color: var(--text); }

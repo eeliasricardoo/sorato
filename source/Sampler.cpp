@@ -34,6 +34,16 @@ void Sampler::setSample (SampleData::Ptr newSample)
     if (owner != nullptr)
         retired.add (Retired { owner, (juce::int64) juce::Time::getMillisecondCounter() });
 
+    for (int i = 0; i < numPads; ++i)
+    {
+        rendered[i].store (nullptr, std::memory_order_release);
+
+        if (renderedOwner[i] != nullptr)
+            retired.add (Retired { renderedOwner[i], (juce::int64) juce::Time::getMillisecondCounter() });
+
+        renderedOwner[i] = nullptr;
+    }
+
     owner = std::move (newSample);
     active.store (owner.get(), std::memory_order_release);
     collectGarbage();
@@ -46,6 +56,41 @@ void Sampler::collectGarbage()
     for (int i = retired.size(); --i >= 0;)
         if ((juce::int64) (now - (juce::uint32) retired.getReference (i).time) > 3000)
             retired.remove (i);
+}
+
+bool Sampler::needsRender (int pad, int64_t& start, int64_t& end, double& speedPercent, double& semitones) const
+{
+    if (pad < 0 || pad >= numPads || owner == nullptr)
+        return false;
+
+    const auto& p = pads[pad];
+
+    if (! p.assigned.load())
+        return false;
+
+    const int64_t total = owner->numSamples();
+    start = juce::jlimit<int64_t> (0, total, p.start.load());
+    end   = juce::jlimit<int64_t> (0, total, p.end.load());
+    speedPercent = (double) p.timePct.load();
+    semitones = (double) (p.keyShift.load() + globalKey.load());
+
+    if (end - start < 64 || (std::abs (speedPercent - 100.0) < 0.5 && semitones == 0.0))
+        return false;
+
+    const auto* r = rendered[pad].load (std::memory_order_acquire);
+    return ! (r != nullptr && r->renderStart == start && r->renderEnd == end && std::abs ((double) r->renderTime - speedPercent) < 0.01 && (double) r->renderKey == semitones);
+}
+
+void Sampler::setRendered (int pad, SampleData::Ptr data)
+{
+    if (pad < 0 || pad >= numPads)
+        return;
+
+    if (renderedOwner[pad] != nullptr)
+        retired.add (Retired { renderedOwner[pad], (juce::int64) juce::Time::getMillisecondCounter() });
+
+    renderedOwner[pad] = std::move (data);
+    rendered[pad].store (renderedOwner[pad].get(), std::memory_order_release);
 }
 
 void Sampler::postTrigger (int pad, bool down, float velocity)
@@ -74,6 +119,10 @@ void Sampler::syncSample()
 
         current = now;
     }
+
+    for (auto& v : voices)
+        if (v.active && v.src != current && (v.pad < 0 || v.pad >= numPads || v.src != rendered[v.pad].load (std::memory_order_acquire)))
+            v.active = false;
 }
 
 Sampler::Voice* Sampler::findVoice()
@@ -118,11 +167,27 @@ void Sampler::handleTrigger (int pad, bool down, float velocity)
         return;
 
     const int64_t total = current->numSamples();
-    const int64_t start = juce::jlimit<int64_t> (0, total, p.start.load());
-    const int64_t end   = juce::jlimit<int64_t> (0, total, p.end.load());
+    int64_t start = juce::jlimit<int64_t> (0, total, p.start.load());
+    int64_t end   = juce::jlimit<int64_t> (0, total, p.end.load());
 
     if (end - start < 2)
         return;
+
+    const SampleData* src = current;
+
+    if (pad < numPads)
+    {
+        const double speed = (double) p.timePct.load();
+        const double semis = (double) (p.keyShift.load() + globalKey.load());
+        const auto* r = rendered[pad].load (std::memory_order_acquire);
+
+        if (r != nullptr && r->renderStart == start && r->renderEnd == end && std::abs ((double) r->renderTime - speed) < 0.01 && (double) r->renderKey == semis)
+        {
+            src = r;
+            start = 0;
+            end = r->numSamples();
+        }
+    }
 
     if (mono.load() && pad != numPads)
     {
@@ -139,10 +204,11 @@ void Sampler::handleTrigger (int pad, bool down, float velocity)
     if (v == nullptr)
         return;
 
-    const double ratio = (current->sampleRate / hostRate) * std::pow (2.0, (double) p.pitch.load() / 12.0) * tempoRatio.load();
+    const double ratio = (src->sampleRate / hostRate) * std::pow (2.0, (double) p.pitch.load() / 12.0) * tempoRatio.load();
 
     v->active = true;
     v->releasing = false;
+    v->src = src;
     v->loop = p.mode.load() == (int) PadMode::loop;
     v->pad = pad;
     v->age = ++ageCounter;
@@ -179,10 +245,6 @@ void Sampler::renderVoices (juce::AudioBuffer<float>& out, int startSample, int 
     if (current == nullptr || num <= 0)
         return;
 
-    const int64_t total = current->numSamples();
-    const float* srcL = current->audio.getReadPointer (0);
-    const float* srcR = current->audio.getReadPointer (current->audio.getNumChannels() > 1 ? 1 : 0);
-
     float* outL = out.getWritePointer (0, startSample);
     float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1, startSample) : nullptr;
 
@@ -193,6 +255,10 @@ void Sampler::renderVoices (juce::AudioBuffer<float>& out, int startSample, int 
     {
         if (! v.active)
             continue;
+
+        const int64_t total = v.src->numSamples();
+        const float* srcL = v.src->audio.getReadPointer (0);
+        const float* srcR = v.src->audio.getReadPointer (v.src->audio.getNumChannels() > 1 ? 1 : 0);
 
         for (int i = 0; i < num; ++i)
         {

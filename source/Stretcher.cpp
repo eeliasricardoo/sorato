@@ -9,7 +9,7 @@
 namespace sorato
 {
 
-SampleData::Ptr stretchSample (const SampleData& source, double factor)
+SampleData::Ptr stretchSample (const SampleData& source, double factor, double semitones)
 {
     const int inLength = source.audio.getNumSamples();
 
@@ -20,6 +20,7 @@ SampleData::Ptr stretchSample (const SampleData& source, double factor)
 
     signalsmith::stretch::SignalsmithStretch<float> stretch;
     stretch.presetDefault (2, (float) source.sampleRate);
+    stretch.setTransposeSemitones ((float) semitones);
 
     // The stretcher delays what it produces: by its output latency, plus its input latency scaled to the new timeline.
     // Ask for that much extra and drop it from the front so the beats stay where they were.
@@ -71,6 +72,34 @@ SampleData::Ptr stretchSample (const SampleData& source, double factor)
     result->isDemo = source.isDemo;
     result->demoKind = source.demoKind;
     return result;
+}
+
+SampleData::Ptr renderSlice (const SampleData& source, int64_t start, int64_t end, double speedPercent, double semitones)
+{
+    start = juce::jlimit<int64_t> (0, source.numSamples(), start);
+    end   = juce::jlimit<int64_t> (0, source.numSamples(), end);
+
+    if (end - start < 64)
+        return nullptr;
+
+    SampleData slice;
+    slice.sampleRate = source.sampleRate;
+    slice.audio.setSize (2, (int) (end - start));
+
+    for (int c = 0; c < 2; ++c)
+        slice.audio.copyFrom (c, 0, source.audio, juce::jmin (c, source.audio.getNumChannels() - 1), (int) start, (int) (end - start));
+
+    auto out = stretchSample (slice, 100.0 / juce::jlimit (50.0, 200.0, speedPercent), semitones);
+
+    if (out != nullptr)
+    {
+        out->renderStart = start;
+        out->renderEnd = end;
+        out->renderTime = (float) speedPercent;
+        out->renderKey = (float) semitones;
+    }
+
+    return out;
 }
 
 } // namespace sorato

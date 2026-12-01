@@ -32,6 +32,8 @@ export interface Backend {
   setSyncMode(mode: 0 | 1 | 2): void;
   /** Mono: a new pad cuts the others. Poly: pads play together. */
   setMono(mono: boolean): void;
+  /** Shifts the key of the whole sample, in semitones (-12..12). */
+  setKeyShift(semitones: number): void;
   /** Corrects the sample's tempo (half or double time). 0 = back to the detected tempo. */
   setSampleBpm(bpm: number): void;
   exportNow(options: { chops: boolean; loopMidi: boolean; loopAudio: boolean }): Promise<ExportResult>;
@@ -78,6 +80,7 @@ function juceBackend(): Backend {
   const setSeqPlaying = fn('setSeqPlaying');
   const setSyncMode = fn('setSyncMode');
   const setMono = fn('setMono');
+  const setKeyShift = fn('setKeyShift');
   const setSampleBpm = fn('setSampleBpm');
   const exportNow = fn('exportNow');
   const revealFolder = fn('revealFolder');
@@ -101,6 +104,7 @@ function juceBackend(): Backend {
     setSeqPlaying: (p) => void setSeqPlaying(p),
     setSyncMode: (m) => void setSyncMode(m),
     setMono: (m) => void setMono(m),
+    setKeyShift: (s) => void setKeyShift(s),
     setSampleBpm: (b) => void setSampleBpm(b),
     exportNow: async (o) => (await exportNow(o)) as ExportResult,
     revealFolder: (p) => void revealFolder(p),
@@ -280,6 +284,10 @@ function mockBackend(): Backend {
     },
     setMono: (mono) => {
       state.mono = mono;
+      push();
+    },
+    setKeyShift: (shift) => {
+      state.key = { ...state.key, shift };
       push();
     },
     setSampleBpm: (b) => {

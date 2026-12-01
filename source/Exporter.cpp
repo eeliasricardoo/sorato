@@ -1,4 +1,5 @@
 #include "Exporter.h"
+#include "Stretcher.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -57,7 +58,21 @@ juce::AudioBuffer<float> renderLoop (const SampleData::Ptr& sample, const Sample
         player.pads[i].attackMs.store (pads.pads[i].attackMs.load());
         player.pads[i].releaseMs.store (pads.pads[i].releaseMs.load());
         player.pads[i].reverse.store (pads.pads[i].reverse.load());
+        player.pads[i].timePct.store (pads.pads[i].timePct.load());
+        player.pads[i].keyShift.store (pads.pads[i].keyShift.load());
         player.pads[i].assigned.store (pads.pads[i].assigned.load());
+    }
+
+    player.setGlobalKey (pads.getGlobalKey());
+
+    // time-stretched and key-shifted pads are rendered here, in place, since this runs off the audio thread
+    for (int i = 0; i < numPads; ++i)
+    {
+        int64_t s = 0, e = 0;
+        double speed = 100.0, semis = 0.0;
+
+        if (player.needsRender (i, s, e, speed, semis))
+            player.setRendered (i, renderSlice (*sample, s, e, speed, semis));
     }
 
     Sequencer seq;

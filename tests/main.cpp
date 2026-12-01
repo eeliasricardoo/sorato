@@ -744,6 +744,57 @@ int main (int argc, char** argv)
         CHECK (ka.tonic == 9 && ka.minor, "A minor detected as %d %s", ka.tonic, ka.minor ? "minor" : "major");
     }
 
+    // ---- per-pad time stretch and key shift ---------------------------------------------------
+    {
+        const double rate = 44100.0;
+        SampleData::Ptr tone (new SampleData());
+        tone->sampleRate = rate;
+        tone->audio.setSize (2, 44100);
+
+        for (int i = 0; i < 44100; ++i)
+            for (int c = 0; c < 2; ++c)
+                tone->audio.setSample (c, i, 0.5f * std::sin (juce::MathConstants<float>::twoPi * 440.0f * (float) i / (float) rate));
+
+        const auto fast = renderSlice (*tone, 0, 44100, 200.0, 0.0);
+        CHECK (fast != nullptr && std::abs ((int) fast->numSamples() - 22050) < 8, "200%% speed halves the length: %d", fast ? (int) fast->numSamples() : -1);
+        const auto up = renderSlice (*tone, 0, 44100, 100.0, 12.0);
+        CHECK (up != nullptr && std::abs ((int) up->numSamples() - 44100) < 8, "key shift keeps the length");
+
+        auto zeroCrossings = [] (const SampleData& s, int from, int to)
+        {
+            int n = 0;
+            for (int i = from + 1; i < to; ++i)
+                if ((s.audio.getSample (0, i - 1) < 0.0f) != (s.audio.getSample (0, i) < 0.0f))
+                    ++n;
+            return n;
+        };
+
+        const int base = zeroCrossings (*tone, 10000, 20000), shifted = up ? zeroCrossings (*up, 10000, 20000) : 0;
+        CHECK (shifted > base * 1.8 && shifted < base * 2.2, "+12 st doubles the pitch: %d vs %d", base, shifted);
+
+        Sampler s;
+        s.prepare (rate);
+        s.setSample (tone);
+        s.pads[0].start.store (0);
+        s.pads[0].end.store (44100);
+        s.pads[0].assigned.store (true);
+        s.pads[0].timePct.store (200.0f);
+        int64_t a0 = 0, a1 = 0;
+        double sp = 0, se = 0;
+        CHECK (s.needsRender (0, a0, a1, sp, se), "a stretched pad asks for a render");
+        s.setRendered (0, renderSlice (*tone, a0, a1, sp, se));
+        CHECK (! s.needsRender (0, a0, a1, sp, se), "no render needed once it exists");
+        s.postTrigger (0, true, 1.0f);
+        juce::AudioBuffer<float> o (2, 512);
+        juce::MidiBuffer m;
+        int blocks = 0;
+
+        do { s.process (o, m); ++blocks; } while (s.getPlayingMask() != 0 && blocks < 200);
+
+        CHECK (blocks * 512 < 25000 && blocks * 512 > 20000, "the pad ended after ~half the time: %d samples", blocks * 512);
+    }
+
+
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL GOOD" : "FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

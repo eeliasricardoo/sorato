@@ -31,6 +31,10 @@ struct SampleData : public juce::ReferenceCountedObject
     bool isDemo = false;
     juce::String demoKind;   // "loop" or "song" for the built-in demos, empty otherwise
 
+    // Set on a per-pad rendered copy (time stretch / key shift): which slice and settings it was made from.
+    int64_t renderStart = 0, renderEnd = 0;
+    float renderTime = 100.0f, renderKey = 0.0f;
+
     int64_t numSamples() const noexcept     { return (int64_t) audio.getNumSamples(); }
     double durationSeconds() const noexcept { return sampleRate > 0.0 ? (double) numSamples() / sampleRate : 0.0; }
 };

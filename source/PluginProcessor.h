@@ -106,6 +106,7 @@ public:
 
     /** Tempo sync: 0 = off, 1 = Speed (pitch follows), 2 = Keep pitch (time-stretch). Follows the host's tempo. */
     void setMono (bool m);
+    void setKeyShift (int semitones);      // whole sample
 
     void setSyncMode (int mode);
     /** Corrects the sample's tempo (e.g. half or double time). 0 = back to the detected tempo. */
@@ -127,6 +128,8 @@ private:
     double effectiveSampleBpm() const;
     SampleData::Ptr playingSample() const { return synced != nullptr ? synced : sample; }
     void updateSync();
+    void updateRenders();
+    void finishRender (int pad, SampleData::Ptr from, SampleData::Ptr result);
     void clearSynced();
     void refreshSyncAtomics();
     void applyPadSettingsFrom (const juce::ValueTree& padsTree);
@@ -144,6 +147,9 @@ private:
         float pitch[numPads] = {}, gain[numPads] = {};
         float filter[numPads] = {}, attack[numPads] = {}, release[numPads] = {};
         bool reverse[numPads] = {}, favorite[numPads] = {};
+        float timePct[numPads] = {};
+        int keyShift[numPads] = {};
+        int globalKey = 0;
         uint64_t rows[numPads] = {};
         int steps = 16;
         float swing = 0.0f;
@@ -200,6 +206,8 @@ private:
     AnalysisSettings lastSettings;
 
     std::unique_ptr<AnalysisWorker> worker;
+    std::atomic<uint32_t> renderPending { 0 };
+    juce::ThreadPool renderPool { 1 };   // last member: stopped first
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (SoratoProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SoratoProcessor)
